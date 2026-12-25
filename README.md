@@ -301,8 +301,10 @@ powershell -NoProfile -File services\exam-review\start.ps1
 事业编复习站点与进度同步服务：
 
 - `GET /api/health`
-- `GET/POST /api/progress`（跨设备复习进度同步）
+- `GET/POST /api/progress`（跨设备复习进度同步，条目级 LWW 合并）
 - `GET /api/daily?refresh=1`（今日复习清单，缺失或过期时按当前进度即时生成）
+
+进度同步按条目/字段合并，而不是整份状态覆盖：考点掌握状态、时政已读、重点例题星标、每日任务打卡都带独立版本号，删除以墓碑保留；多设备同时修改不同条目会合并保留，修改同一条目时版本号大者胜。浏览器与服务端共用 [`services/exam-review/js/merge.js`](./services/exam-review/js/merge.js) 的同一套合并实现。
 
 默认端口 8793，默认挂载前缀 `/exam`（`BASE_PATH` 可改），数据目录由 `EXAM_DATA_DIR` 指定（本平台默认 `services/exam-review/data`）。
 

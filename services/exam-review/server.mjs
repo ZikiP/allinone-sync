@@ -4,6 +4,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { generateDailyPlan, dateKey } from './daily_plan.mjs';
+import './js/merge.js';
+
+const M = globalThis.ExamMerge;
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8793);
@@ -82,14 +85,19 @@ function readBody(req, limit = 1024 * 1024) {
   });
 }
 
-function readProgressFile() {
+function readProgressDoc() {
   try {
     const data = JSON.parse(fs.readFileSync(PROGRESS_FILE, 'utf8'));
-    if (!data || typeof data !== 'object') return { state: null, updatedAt: 0 };
-    return { state: data.state || null, updatedAt: Number(data.updatedAt) || 0 };
+    if (!data || typeof data !== 'object') return M.emptyDoc();
+    return M.normalizeDoc(data);
   } catch {
-    return { state: null, updatedAt: 0 };
+    return M.emptyDoc();
   }
+}
+
+function readProgressFile() {
+  const doc = readProgressDoc();
+  return { state: doc.state, updatedAt: doc.updatedAt };
 }
 
 function writeJsonAtomic(file, data) {
@@ -146,9 +154,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   // 学习进度同步接口：供网页端同步进度、每日清单脚本读取
+  // 写入走条目级合并（js/merge.js），多设备并发修改不同条目不会互相覆盖
   if (sub === '/api/progress') {
     if (req.method === 'GET') {
-      sendJson(res, 200, readProgressFile());
+      const doc = readProgressDoc();
+      sendJson(res, 200, { state: doc.state, versions: doc.versions, updatedAt: doc.updatedAt });
       return;
     }
     if (req.method === 'POST') {
@@ -158,10 +168,30 @@ const server = http.createServer(async (req, res) => {
           sendJson(res, 400, { error: 'state is required' });
           return;
         }
-        const payload = { state: body.state, updatedAt: Number(body.updatedAt) || Date.now() };
-        writeJsonAtomic(PROGRESS_FILE, payload);
-        console.log(`[exam] progress saved updatedAt=${payload.updatedAt} keys=${Object.keys(payload.state).length}`);
-        sendJson(res, 200, { ok: true, updatedAt: payload.updatedAt });
+        const base = readProgressDoc();
+        const incoming = M.normalizeDoc({
+          state: body.state,
+          versions: body.versions,
+          updatedAt: Number(body.updatedAt) || Date.now(),
+        });
+        const merged = M.mergeDocs(base, incoming);
+        const changed = !M.docsEqual(base, merged);
+        if (changed) {
+          merged.updatedAt = Date.now();
+          writeJsonAtomic(PROGRESS_FILE, merged);
+        } else {
+          merged.updatedAt = base.updatedAt || incoming.updatedAt || 0;
+        }
+        console.log(
+          `[exam] progress ${changed ? 'merged' : 'unchanged'} updatedAt=${merged.updatedAt} pointState=${Object.keys(merged.state.pointState).length} dailyDoneDays=${Object.keys(merged.state.dailyDone).length}`,
+        );
+        sendJson(res, 200, {
+          ok: true,
+          changed,
+          updatedAt: merged.updatedAt,
+          state: merged.state,
+          versions: merged.versions,
+        });
       } catch (error) {
         sendJson(res, error.status || 400, { error: String(error.message || error) });
       }

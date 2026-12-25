@@ -24,9 +24,20 @@ powershell -NoProfile -File start.ps1
 ## 接口
 
 - `GET /api/health`：探活
-- `GET /api/progress`：读取复习进度
-- `POST /api/progress`：写入复习进度 `{ state, updatedAt }`
+- `GET /api/progress`：读取复习进度，返回 `{ state, versions, updatedAt }`
+- `POST /api/progress`：写入复习进度 `{ state, versions, updatedAt }`，服务端按条目/字段合并后返回合并结果
 - `GET /api/daily?refresh=1`：今日复习清单；当天已有缓存则直接返回，否则按当前进度即时生成
+
+## 多设备合并规则
+
+同步状态分为 `pointState`（考点掌握）、`newsRead`（时政已读）、`stars`（重点例题）、`dailyDone`（每日任务打卡）四类，每个条目带独立 `updatedAt` 版本号，删除通过墓碑版本传播：
+
+- 多台设备修改不同条目：合并保留全部修改，不再整份覆盖
+- 多台设备修改同一条目：版本号大者胜；版本号相同则「有值优先于删除」，都有不同值时按字符串序取较大者，保证合并交换律与幂等
+- 旧格式客户端（不带 `versions`）仍可写入：只合并有值条目，不会删除其它设备的条目
+- `dailyDone` 只保留最近 14 天
+
+合并实现位于 [`js/merge.js`](./js/merge.js)，浏览器（`window.ExamMerge`）与服务端共用同一份代码。
 
 页面资源只暴露 `index.html`、`css/`、`js/`、`assets/`，`src/`、`tools/`、`data/` 不对外。
 

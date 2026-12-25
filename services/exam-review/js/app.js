@@ -26,22 +26,15 @@
     "低频备查": "lv-low", "2027预测": "lv-fc"
   };
 
+  const M = window.ExamMerge;
+  const VKEY = "gd_exam_versions_v1";
+
   function normalize(s) {
-    const out = { pointState: {}, newsRead: {}, stars: {}, dailyDone: {} };
-    if (!s || typeof s !== "object") return out;
-    if (s.pointState && typeof s.pointState === "object") {
-      Object.keys(s.pointState).forEach(k => {
-        if (D.points[k] && (s.pointState[k] === "ok" || s.pointState[k] === "review")) out.pointState[k] = s.pointState[k];
-      });
-    }
-    if (s.newsRead && typeof s.newsRead === "object") Object.assign(out.newsRead, s.newsRead);
-    if (s.stars && typeof s.stars === "object") Object.assign(out.stars, s.stars);
-    if (s.dailyDone && typeof s.dailyDone === "object") {
-      Object.keys(s.dailyDone).sort().slice(-14).forEach(day => {
-        const map = s.dailyDone[day];
-        if (map && typeof map === "object") out.dailyDone[day] = Object.assign({}, map);
-      });
-    }
+    const base = M.sanitizeState(s);
+    const out = { pointState: {}, newsRead: base.newsRead, stars: base.stars, dailyDone: base.dailyDone };
+    Object.keys(base.pointState).forEach(k => {
+      if (D.points[k]) out.pointState[k] = base.pointState[k];
+    });
     return out;
   }
   function load() {
@@ -54,63 +47,105 @@
       if (old && old.pointRead) {
         const m = { pointState: {}, newsRead: old.newsRead || {}, stars: {} };
         Object.keys(old.pointRead).forEach(k => { if (old.pointRead[k] && D.points[k]) m.pointState[k] = "ok"; });
-        return m;
+        return normalize(m);
       }
     } catch (e) {}
     return normalize(null);
   }
+  function loadVersions(state) {
+    let raw = null;
+    try { raw = JSON.parse(localStorage.getItem(VKEY)); } catch (e) {}
+    let localAt = 0;
+    try { localAt = Number(localStorage.getItem(KEY + "_at") || 0); } catch (e) {}
+    return M.sanitizeVersions(raw, state, localAt || 1);
+  }
   let S = load();
+  let V = loadVersions(S);
+  let lastState = M.cloneState(S);
   let syncTimer = null;
+  let pushRetries = 0;
   let progressReady = false;
-  function save() {
-    const now = Date.now();
+
+  function persistLocal(ts) {
     try {
       localStorage.setItem(KEY, JSON.stringify(S));
-      localStorage.setItem(KEY + "_at", String(now));
+      localStorage.setItem(VKEY, JSON.stringify(V));
+      localStorage.setItem(KEY + "_at", String(ts || Date.now()));
     } catch (e) {}
+  }
+  function localDoc() {
+    let localAt = 0;
+    try { localAt = Number(localStorage.getItem(KEY + "_at") || 0); } catch (e) {}
+    return { state: S, versions: V, updatedAt: localAt };
+  }
+  function adoptDoc(doc, ts) {
+    const next = normalize(doc.state);
+    const nextV = M.pruneVersions(M.cloneVersions(doc.versions), next);
+    const same = M.docsEqual({ state: S, versions: V }, { state: next, versions: nextV });
+    S = next;
+    V = nextV;
+    lastState = M.cloneState(S);
+    if (same) return false;
+    persistLocal(ts || doc.updatedAt || Date.now());
+    return true;
+  }
+  function save() {
+    const now = Date.now();
+    V = M.applyDiff(lastState, S, V, now);
+    lastState = M.cloneState(S);
+    persistLocal(now);
+    pushRetries = 0;
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => pushProgress(now), 500);
   }
   async function pushProgress(ts) {
-    const updatedAt = ts || Number(localStorage.getItem(KEY + "_at") || 0) || Date.now();
+    const updatedAt = ts || Date.now();
     try {
-      await fetch("api/progress", {
+      const r = await fetch("api/progress", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state: S, updatedAt })
+        body: JSON.stringify({ state: S, versions: V, updatedAt })
       });
-    } catch (e) {}
-  }
-  async function syncProgress() {
-    let server = { state: null, updatedAt: 0 };
-    try {
-      const r = await fetch("api/progress", { cache: "no-store" });
-      if (r.ok) server = await r.json();
-    } catch (e) {}
-    let localAt = 0;
-    try { localAt = Number(localStorage.getItem(KEY + "_at") || 0); } catch (e) {}
-    let adopted = false, changed = false;
-    if (server && server.state && Number(server.updatedAt || 0) > localAt) {
-      S = normalize(server.state);
-      try {
-        localStorage.setItem(KEY, JSON.stringify(S));
-        localStorage.setItem(KEY + "_at", String(server.updatedAt || 0));
-      } catch (e) {}
-      adopted = true;
-      changed = true;
-    } else {
-      const hasLocal = Object.keys(S.pointState).length || Object.keys(S.newsRead).length ||
-        Object.keys(S.stars).length || Object.keys(S.dailyDone).length;
-      const sameAsServer = server && server.state &&
-        JSON.stringify(normalize(server.state)) === JSON.stringify(normalize(S));
-      if (hasLocal && !sameAsServer) {
-        const ts = localAt || Date.now();
-        try { localStorage.setItem(KEY + "_at", String(ts)); } catch (e) {}
-        await pushProgress(ts);
-        changed = true;
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const data = await r.json();
+      pushRetries = 0;
+      if (data && data.state) {
+        const serverDoc = M.normalizeDoc(data);
+        const merged = M.mergeDocs(serverDoc, localDoc());
+        const adopted = adoptDoc(merged, serverDoc.updatedAt || updatedAt);
+        if (adopted) {
+          render();
+          if (VIEW === "daily") loadDailyPlan(true);
+        }
+        if (!M.docsEqual(serverDoc, merged)) {
+          if (syncTimer) clearTimeout(syncTimer);
+          syncTimer = setTimeout(() => pushProgress(Date.now()), 300);
+        }
+      }
+    } catch (e) {
+      if (pushRetries < 5) {
+        pushRetries += 1;
+        if (syncTimer) clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => pushProgress(Date.now()), 5000);
       }
     }
-    return { adopted, changed };
+  }
+  async function syncProgress() {
+    let serverDoc = M.emptyDoc();
+    let gotServer = false;
+    try {
+      const r = await fetch("api/progress", { cache: "no-store" });
+      if (r.ok) {
+        serverDoc = M.normalizeDoc(await r.json());
+        gotServer = true;
+      }
+    } catch (e) {}
+    if (!gotServer) return { adopted: false, changed: false };
+    const merged = M.mergeDocs(serverDoc, localDoc());
+    const adopted = adoptDoc(merged, serverDoc.updatedAt);
+    const needPush = !M.docsEqual(serverDoc, merged);
+    if (needPush) await pushProgress(Date.now());
+    return { adopted, changed: adopted || needPush };
   }
   function exportProgress() {
     const payload = { app: "gd-exam", version: 2, exportedAt: new Date().toISOString(), state: S };
@@ -1092,7 +1127,9 @@
     if (VIEW === "news") {
       document.getElementById("news-scope").onchange = e => { newsScope = e.target.value; rerender(); };
       document.querySelectorAll("#main [data-read]").forEach(el => el.onclick = () => {
-        S.newsRead[el.dataset.read] = !S.newsRead[el.dataset.read]; save(); rerender();
+        const id = el.dataset.read;
+        if (S.newsRead[id]) delete S.newsRead[id]; else S.newsRead[id] = true;
+        save(); rerender();
       });
     }
   }
