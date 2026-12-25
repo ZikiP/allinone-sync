@@ -1,0 +1,165 @@
+/* ---------- pager ---------- */
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 22px 0 8px;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+.pager[hidden] {
+  display: none;
+}
+
+.pager button {
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.pager button:disabled {
+  opacity: 0.4;
+}
+
+/* ---------- footer ---------- */
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px calc(18px + env(safe-area-inset-bottom));
+  font-size: 11px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.foot button {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* 页脚开关：隐藏收藏（眼睛）与干净模式（盾牌），都不抢视线 */
+.foot .foot-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+  color: var(--faint);
+}
+
+.foot .foot-toggle:hover {
+  color: var(--muted);
+}
+
+.foot .foot-toggle svg {
+  width: 13px;
+  height: 13px;
+}
+
+.foot .foot-toggle .icon-on {
+  display: none;
+}
+
+.foot .foot-toggle.is-on {
+  /* 开启状态不换颜色，只靠图标区分 —— 颜色变化本身就是一种提示 */
+  color: var(--faint);
+}
+
+.foot .foot-toggle.is-on .icon-on {
+  display: block;
+}
+
+.foot .foot-toggle.is-on .icon-off {
+  display: none;
+}
+
+/* ---------- empty ---------- */
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 70px 20px 50px;
+  color: var(--muted);
+}
+
+.empty[hidden] {
+  display: none;
+}
+
+.empty-icon {
+  width: 56px;
+  height: 56px;
+  margin-bottom: 14px;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.empty-icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+.empty h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.empty p {
+  margin: 0;
+  max-width: 340px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* ---------- responsive ---------- */
+
+@media (max-width: 620px) {
+  .top {
+    gap: 10px;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .controls {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  main {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .brand-text span {
+    display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .brand-text strong {
+    font-size: 14px;
+  }
+
+  .tab {
+    font-size: 12.5px;
+    gap: 3px;
+  }
+}

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base id="app-base" href="/exam/">
+<script>
+(function () {
+  var base = document.getElementById("app-base");
+  if (location.protocol === "file:") {
+    base.parentNode.removeChild(base);
+  } else if (location.pathname === "/exam") {
+    location.replace("/exam/" + location.search + location.hash);
+  }
+})();
+</script>
+<title>广东事业编统考 · 知识点学习与复习</title>
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="top-sticky">
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">广东事业编统考 <span>《基本能力测试》知识点学习</span></div>
+    <nav class="boards" id="boards">
+      <button data-board="gj" class="active">公基 <small>30题 · 99考点</small></button>
+      <button data-board="zc">行测 <small>70题 · 95考点</small></button>
+    </nav>
+    <div class="topbar-right" id="topbar-status"></div>
+  </div>
+</header>
+<div class="subbar">
+  <div class="subbar-inner">
+    <nav class="views" id="views"></nav>
+    <div class="subbar-tip" id="subbar-tip"></div>
+  </div>
+</div>
+</div>
+<main class="wrap" id="main"></main>
+<script src="js/data.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

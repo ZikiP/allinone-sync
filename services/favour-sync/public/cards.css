@@ -1,0 +1,387 @@
+/* ---------- cards ---------- */
+
+.list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 12px;
+}
+
+@media (min-width: 560px) {
+  .list {
+    gap: 14px;
+  }
+}
+
+@media (min-width: 900px) {
+  .list {
+    gap: 16px;
+  }
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--panel);
+  color: inherit;
+  transition: transform 0.14s ease, border-color 0.14s, box-shadow 0.14s;
+}
+
+.card:active {
+  transform: scale(0.985);
+  border-color: var(--accent-line);
+}
+
+@media (hover: hover) {
+  .card:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent-line);
+    box-shadow: var(--shadow-md);
+  }
+}
+
+.card-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  appearance: none;
+}
+
+.card-hit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.card-cover {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  background: var(--panel-soft);
+}
+
+.cover-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.cover-img.is-loaded {
+  opacity: 1;
+}
+
+.cover-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: center;
+  color: hsl(var(--h, 220) 42% 32%);
+  background: linear-gradient(150deg, hsl(var(--h, 220) 85% 93%), hsl(var(--h, 220) 70% 84%));
+}
+
+@media (prefers-color-scheme: dark) {
+  .cover-fallback {
+    color: hsl(var(--h, 220) 65% 78%);
+    background: linear-gradient(150deg, hsl(var(--h, 220) 32% 22%), hsl(var(--h, 220) 30% 14%));
+  }
+}
+
+.card-play {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(12 15 22 / 0.62);
+  color: #fff;
+  backdrop-filter: blur(4px);
+  transition: opacity 0.15s, transform 0.15s, background 0.15s;
+}
+
+.card-play svg {
+  width: 19px;
+  height: 19px;
+}
+
+.card-play:active {
+  background: var(--accent);
+  transform: scale(0.94);
+}
+
+@media (hover: hover) {
+  .card-play {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+
+  .card:hover .card-play,
+  .card:focus-within .card-play {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.card-fav {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  width: 27px;
+  height: 27px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgb(12 15 22 / 0.52);
+  color: #ff5d73;
+  font-size: 14px;
+  line-height: 1;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
+.card-fav svg {
+  width: 14px;
+  height: 14px;
+}
+
+.card-date {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgb(12 15 22 / 0.55);
+  color: #fff;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px 11px;
+}
+
+.card-code-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 18px;
+}
+
+.card-code {
+  display: inline-block;
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.card-actress {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.42;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- actress cards ---------- */
+
+.list--actresses {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 10px;
+}
+
+.actress-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 13px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: inherit;
+  transition: transform 0.12s, border-color 0.12s;
+}
+
+.actress-card:active {
+  transform: scale(0.985);
+  border-color: var(--accent-line);
+}
+
+.actress-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  appearance: none;
+}
+
+.actress-avatar {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 16px;
+  font-weight: 650;
+  background: hsl(var(--h, 220) 80% 93%);
+  color: hsl(var(--h, 220) 42% 34%);
+}
+
+@media (prefers-color-scheme: dark) {
+  .actress-avatar {
+    background: hsl(var(--h, 220) 30% 20%);
+    color: hsl(var(--h, 220) 65% 78%);
+  }
+}
+
+.actress-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.actress-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.actress-count {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+@media (max-width: 360px) {
+  .list {
+    gap: 9px;
+  }
+
+  .card-body {
+    padding: 8px 8px 9px;
+  }
+
+  .card-title {
+    font-size: 12px;
+  }
+}
+
+/* ---------- collection cards ---------- */
+
+.collection-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--panel);
+  transition: transform 0.12s, border-color 0.12s;
+}
+
+.collection-card:hover {
+  border-color: var(--accent-line);
+}
+
+.collection-card:active {
+  transform: scale(0.985);
+}
+
+.collection-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  appearance: none;
+}
+
+.collection-cover {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  background: var(--panel-soft);
+}
+
+.collection-cover .cover-fallback {
+  font-size: 22px;
+}
+
+.collection-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px 12px;
+  min-width: 0;
+}
+
+.collection-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.collection-count {
+  font-size: 11.5px;
+  color: var(--faint);
+}

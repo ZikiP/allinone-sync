@@ -1,0 +1,18 @@
+# 运行时数据（令牌、快照、SQLite、进度等）不要提交
+data/
+services/*/data/
+*.db
+*.db-wal
+*.db-shm
+
+# 日志
+logs/
+*.log
+
+# 本机覆盖配置（可能包含本机绝对路径与地址）
+services.local.json
+
+# 依赖与系统文件
+node_modules/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,23 @@
+{
+  "name": "allinone-sync",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "多设备同步服务整合平台：统一管理 favour-sync、zeno-sync 与事业编复习同步服务",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/platform.test.mjs services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs",
+    "test:platform": "node --test tests/platform.test.mjs",
+    "test:services": "node --test services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs"
+  },
+  "keywords": [
+    "sync",
+    "multi-device",
+    "self-hosted",
+    "service-manager"
+  ]
+}

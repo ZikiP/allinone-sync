@@ -1,0 +1,64 @@
+/* ------------------------------------------------------------------
+   统一动效层：读 app.css 里的 --dur-* / --ease-* token。
+   卡片 stagger 入场、视图 crossfade、dialog 过渡。
+   全部尊重系统「减少动画」设置。
+   ------------------------------------------------------------------ */
+
+@keyframes fav-card-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fav-view-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes fav-dialog-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.list > .card,
+.list > .actress-card,
+.list > .collection-card {
+  animation: fav-card-in var(--dur-short) var(--ease-decelerate) both;
+}
+
+.list > :nth-child(1) { animation-delay: 0ms; }
+.list > :nth-child(2) { animation-delay: 40ms; }
+.list > :nth-child(3) { animation-delay: 80ms; }
+.list > :nth-child(4) { animation-delay: 120ms; }
+.list > :nth-child(5) { animation-delay: 160ms; }
+.list > :nth-child(6) { animation-delay: 200ms; }
+.list > :nth-child(7) { animation-delay: 240ms; }
+.list > :nth-child(8) { animation-delay: 280ms; }
+.list > :nth-child(9) { animation-delay: 320ms; }
+.list > :nth-child(10) { animation-delay: 360ms; }
+.list > :nth-child(11) { animation-delay: 400ms; }
+.list > :nth-child(n+12) { animation-delay: 440ms; }
+
+.list,
+main {
+  animation: fav-view-in var(--dur-short) var(--ease-decelerate);
+}
+
+dialog[open] {
+  animation: fav-dialog-in var(--dur-short) var(--ease-decelerate);
+}
+
+dialog[open]::backdrop {
+  animation: fav-view-in var(--dur-micro) var(--ease-decelerate);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list > .card,
+  .list > .actress-card,
+  .list > .collection-card,
+  .list,
+  main,
+  dialog[open],
+  dialog[open]::backdrop {
+    animation: none !important;
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "platform": {
+    "id": "allinone-sync",
+    "name": "AllInOne Sync",
+    "description": "多设备同步服务整合平台",
+    "port": 8790,
+    "host": "127.0.0.1",
+    "basePath": "/sync",
+    "tokenFile": "data/token.txt",
+    "logFile": "logs/allinone-sync.log",
+    "logMaxBytes": 5242880,
+    "logKeep": 5,
+    "healthIntervalMs": 5000,
+    "autoStart": true,
+    "autoRestart": true
+  },
+  "services": [
+    {
+      "id": "favour-sync",
+      "name": "Favour Sync",
+      "description": "收藏快照、播放次数、最爱、续播进度、字幕、高光与设备偏好同步",
+      "kind": "favour",
+      "dir": "services/favour-sync",
+      "entry": "server.mjs",
+      "host": "0.0.0.0",
+      "port": 8789,
+      "healthPath": "/api/health",
+      "url": "",
+      "logFile": "logs/favour-sync.log",
+      "env": {
+        "FAVOUR_SYNC_DIR": "${ROOT}/data/favour-sync"
+      }
+    },
+    {
+      "id": "zeno-sync",
+      "name": "Zeno Sync",
+      "description": "漫画书架、阅读进度、书签、插件与偏好同步",
+      "kind": "zeno",
+      "dir": "services/zeno-sync",
+      "entry": "server.mjs",
+      "host": "127.0.0.1",
+      "port": 8794,
+      "healthPath": "/api/health",
+      "url": "",
+      "logFile": "logs/zeno-sync.log",
+      "env": {
+        "ZENO_SYNC_DIR": "${ROOT}/data/zeno-sync"
+      }
+    },
+    {
+      "id": "exam-review",
+      "name": "事业编复习",
+      "description": "广东事业编统考复习进度同步与每日复习清单",
+      "kind": "exam",
+      "dir": "services/exam-review",
+      "entry": "server.mjs",
+      "host": "127.0.0.1",
+      "port": 8793,
+      "healthPath": "/api/health",
+      "url": "",
+      "logFile": "logs/exam-review.log",
+      "env": {
+        "BASE_PATH": "/exam",
+        "EXAM_DATA_DIR": "${ROOT}/services/exam-review/data"
+      }
+    }
+  ]
+}
