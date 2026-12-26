@@ -1225,3 +1225,72 @@ test('干净模式重启后保持开启，数据仍完整且不可写入', async
     stop(server);
   }
 });
+
+test('规则备份：解析规则与范围规则随快照存储，旧客户端不覆盖，干净模式隐藏', async () => {
+  const dataDir = tempDir();
+  const server = await launch(dataDir);
+  try {
+    const parserRules = [
+      { id: 'site-a', name: '站点 A', matches: ['https://a.example/*'], fields: [{ key: 'title', selector: 'h1' }] },
+      { id: 'site-b', name: '站点 B', matches: ['https://b.example/*'], fields: [] },
+    ];
+    const saved = await api(server.base, 'PUT', '/api/items', {
+      items: [item('1', 'https://a.example/1')],
+      parserRules,
+      settings: { whitelist: ['a.example', ' b.example ', 'a.example', 123] },
+    });
+    assert.equal(saved.status, 200);
+    const fetched = await api(server.base, 'GET', '/api/items');
+    assert.equal(fetched.data.parserRules.length, 2);
+    assert.equal(fetched.data.parserRules[0].id, 'site-a');
+    assert.deepEqual(fetched.data.settings.whitelist, ['a.example', 'b.example']);
+
+    const onDisk = JSON.parse(fs.readFileSync(path.join(dataDir, 'items.json'), 'utf8'));
+    assert.equal(onDisk.parserRules.length, 2, '规则应写进 items.json，随统一备份一起备份');
+    assert.deepEqual(onDisk.settings.whitelist, ['a.example', 'b.example']);
+
+    // 旧客户端不带规则字段：保留服务端已有规则
+    const oldClient = await api(server.base, 'PUT', '/api/items', {
+      items: [item('1', 'https://a.example/1'), item('2', 'https://a.example/2')],
+    });
+    assert.equal(oldClient.status, 200);
+    const afterOld = await api(server.base, 'GET', '/api/items');
+    assert.equal(afterOld.data.parserRules.length, 2);
+    assert.deepEqual(afterOld.data.settings.whitelist, ['a.example', 'b.example']);
+
+    // 显式传空数组才清空
+    const cleared = await api(server.base, 'PUT', '/api/items', {
+      items: [item('1', 'https://a.example/1'), item('2', 'https://a.example/2')],
+      parserRules: [],
+      settings: { whitelist: [] },
+    });
+    assert.equal(cleared.status, 200);
+    const afterClear = await api(server.base, 'GET', '/api/items');
+    assert.equal(afterClear.data.parserRules.length, 0);
+    assert.deepEqual(afterClear.data.settings.whitelist, []);
+
+    // 干净模式：读取不返回规则，写入被拒
+    await api(server.base, 'PUT', '/api/items', {
+      items: [item('1', 'https://a.example/1')],
+      parserRules,
+      settings: { whitelist: ['a.example'] },
+    });
+    assert.equal((await api(server.base, 'PUT', '/api/privacy', { cleanMode: true })).status, 200);
+    const hidden = await api(server.base, 'GET', '/api/items');
+    assert.equal(hidden.data.cleanMode, true);
+    assert.equal(hidden.data.parserRules.length, 0);
+    assert.deepEqual(hidden.data.settings.whitelist, []);
+    const denied = await api(server.base, 'PUT', '/api/items', {
+      items: [item('1', 'https://a.example/1')],
+      parserRules: [],
+      settings: { whitelist: [] },
+    });
+    assert.equal(denied.status, 403);
+    assert.equal((await api(server.base, 'PUT', '/api/privacy', { cleanMode: false })).status, 200);
+    const restored = await api(server.base, 'GET', '/api/items');
+    assert.equal(restored.data.parserRules.length, 2);
+    assert.deepEqual(restored.data.settings.whitelist, ['a.example']);
+  } finally {
+    stop(server);
+  }
+});

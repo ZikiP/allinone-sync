@@ -242,7 +242,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8790/api/logs?service=a
 
 | 来源 | 导出方式 | 说明 |
 | --- | --- | --- |
-| `favour-sync` | JSON 目录复制 | 复制 `items.json`、`profiles/`、`subtitles/`、`highlights/`、`progress/`、`revision.json`、`privacy.json`、`storage.json` 等；排除 `backups/` 与令牌 |
+| `favour-sync` | JSON 目录复制 | 复制 `items.json`（含收藏、站点解析规则 `parserRules`、范围规则 `settings.whitelist`）、`profiles/`、`subtitles/`、`highlights/`、`progress/`、`revision.json`、`privacy.json`、`storage.json` 等；排除 `backups/` 与令牌 |
 | `zeno-sync` / Zeno | `VACUUM INTO` | 生成一致性 SQLite 快照，不复制 `.db-wal` / `.db-shm`，并做 `PRAGMA integrity_check` |
 | `exam-review` | 文件复制 | 只备份 `progress.json`；`daily.json` 是可重建缓存，不备份 |
 | 平台 | 文件复制 | `services.json`、`services.local.json`；令牌默认排除（`includeTokens` 可开） |

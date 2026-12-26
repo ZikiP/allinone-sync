@@ -68,7 +68,12 @@ async function buildFixture() {
   fs.mkdirSync(examDir, { recursive: true });
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
 
-  writeJson(path.join(favourDir, 'items.json'), { schemaVersion: 1, items: [{ id: '1', title: '原始收藏' }] });
+  writeJson(path.join(favourDir, 'items.json'), {
+    schemaVersion: 1,
+    items: [{ id: '1', title: '原始收藏' }],
+    parserRules: [{ id: 'site-a', name: '站点 A', matches: ['https://a.example/*'] }],
+    settings: { whitelist: ['a.example'] },
+  });
   fs.writeFileSync(path.join(favourDir, 'token.txt'), 'favour-token', 'utf8');
   writeJson(path.join(favourDir, 'storage.json'), { profilesDir: path.join(favourDir, 'old-profiles') });
   writeJson(path.join(favourDir, 'profiles', 'p1.json'), { settings: { speed: 1.25 } });
@@ -193,7 +198,7 @@ test('备份：CLI 生成快照、manifest 校验、OneDrive 复制与恢复往�
     snapDb.close();
 
     // 模拟活跃数据被改坏
-    writeJson(path.join(fx.favourDir, 'items.json'), { schemaVersion: 1, items: [{ id: '2', title: '被改坏' }] });
+    writeJson(path.join(fx.favourDir, 'items.json'), { schemaVersion: 1, items: [{ id: '2', title: '被改坏' }], parserRules: [], settings: { whitelist: [] } });
     writeJson(path.join(fx.favourDir, 'profiles', 'p1.json'), { settings: { speed: 9 } });
     writeJson(path.join(fx.favourDir, 'storage.json'), { profilesDir: 'bad-path' });
     fs.writeFileSync(path.join(fx.favourDir, 'token.txt'), 'new-favour-token', 'utf8');
@@ -218,7 +223,10 @@ test('备份：CLI 生成快照、manifest 校验、OneDrive 复制与恢复往�
     assert.ok(restored.preRestoreDir && fs.existsSync(restored.preRestoreDir));
     assert.deepEqual(restored.restored.sort(), ['exam-review', 'favour-sync', 'platform', 'zeno-sync']);
 
-    assert.equal(JSON.parse(fs.readFileSync(path.join(fx.favourDir, 'items.json'), 'utf8')).items[0].title, '原始收藏');
+    const restoredFavour = JSON.parse(fs.readFileSync(path.join(fx.favourDir, 'items.json'), 'utf8'));
+    assert.equal(restoredFavour.items[0].title, '原始收藏');
+    assert.equal(restoredFavour.parserRules[0].id, 'site-a');
+    assert.deepEqual(restoredFavour.settings.whitelist, ['a.example']);
     assert.equal(JSON.parse(fs.readFileSync(path.join(fx.favourDir, 'profiles', 'p1.json'), 'utf8')).settings.speed, 1.25);
     assert.equal(
       JSON.parse(fs.readFileSync(path.join(fx.favourDir, 'storage.json'), 'utf8')).profilesDir,

@@ -71,7 +71,15 @@ if (!token) {
   fs.writeFileSync(TOKEN_FILE, token + '\n', 'utf8');
 }
 
-let snapshot = { schemaVersion: 1, updatedAt: 0, items: [], actressAvatars: {}, actressMeta: {} };
+let snapshot = { schemaVersion: 1, updatedAt: 0, items: [], actressAvatars: {}, actressMeta: {}, parserRules: [], settings: { whitelist: [] } };
+
+function normalizeSnapshot(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  if (!Array.isArray(raw.parserRules)) raw.parserRules = [];
+  if (!raw.settings || typeof raw.settings !== 'object' || Array.isArray(raw.settings)) raw.settings = {};
+  if (!Array.isArray(raw.settings.whitelist)) raw.settings.whitelist = [];
+  return raw;
+}
 /** 主文件损坏且没有可用备份时置 true：拒绝读写，保住损坏现场等人来修。 */
 let itemsBroken = false;
 
@@ -117,6 +125,7 @@ if (fs.existsSync(ITEMS_FILE)) {
     }
   }
 }
+snapshot = normalizeSnapshot(snapshot);
 
 /**
  * 服务器生成的全局单调递增修订号：快照、最爱、高光、进度、字幕写入都从这里分配，
@@ -361,6 +370,48 @@ function cleanActressMeta(raw) {
   return out;
 }
 
+/** 站点解析规则：保留规则对象本身，限制条数与单条/总大小，避免脏数据撑爆快照 */
+function cleanParserRules(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  let bytes = 0;
+  for (const entry of raw) {
+    if (out.length >= 500) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    let text;
+    try {
+      text = JSON.stringify(entry);
+    } catch {
+      continue;
+    }
+    if (!text || text.length > 200 * 1024) continue;
+    if (bytes + text.length > 2 * 1024 * 1024) break;
+    bytes += text.length;
+    out.push(JSON.parse(text));
+  }
+  return out;
+}
+
+/** 收藏范围规则（whitelist）：只收字符串、去重、限制条数与长度 */
+function cleanWhitelist(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray(raw.whitelist)
+      ? raw.whitelist
+      : [];
+  const out = [];
+  const seen = new Set();
+  for (const value of list) {
+    if (out.length >= 2000) break;
+    if (typeof value !== 'string') continue;
+    const rule = value.trim().slice(0, 500);
+    if (!rule || seen.has(rule)) continue;
+    seen.add(rule);
+    out.push(rule);
+  }
+  return out;
+}
+
 function writeJsonAtomic(file, data) {
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
@@ -372,6 +423,8 @@ function writeSnapshot(
   actressAvatars = {},
   actressMeta = {},
   revision = Number(snapshot?.revision) || 0,
+  parserRules = Array.isArray(snapshot?.parserRules) ? snapshot.parserRules : [],
+  whitelist = snapshot?.settings && Array.isArray(snapshot.settings.whitelist) ? snapshot.settings.whitelist : [],
 ) {
   // 先备份再覆盖：备份失败就中止，宁可这次同步报错也不丢唯一一份数据
   if (fs.existsSync(ITEMS_FILE)) {
@@ -392,6 +445,8 @@ function writeSnapshot(
     items,
     actressAvatars,
     actressMeta,
+    parserRules,
+    settings: { whitelist },
   };
   writeJsonAtomic(ITEMS_FILE, next);
   snapshot = next;
@@ -1014,6 +1069,8 @@ async function handleRequest(req, res) {
           items: [],
           actressAvatars: {},
           actressMeta: {},
+          parserRules: [],
+          settings: { whitelist: [] },
           cleanMode: true,
         });
         return;
@@ -1106,14 +1163,31 @@ async function handleRequest(req, res) {
           preClearBackup = '';
         }
       }
+      // 规则字段：旧客户端不带这些字段时保留服务端已有规则；显式传空数组才清空
+      const nextParserRules =
+        payload.parserRules === undefined
+          ? Array.isArray(snapshot.parserRules)
+            ? snapshot.parserRules
+            : []
+          : cleanParserRules(payload.parserRules);
+      const nextWhitelist =
+        payload.settings === undefined && payload.whitelist === undefined
+          ? snapshot.settings && Array.isArray(snapshot.settings.whitelist)
+            ? snapshot.settings.whitelist
+            : []
+          : cleanWhitelist(payload.settings !== undefined ? payload.settings : payload.whitelist);
       const nextSnapshotRevision = allocateRevision();
       writeSnapshot(
         items,
         cleanAvatars(payload.actressAvatars),
         cleanActressMeta(payload.actressMeta),
         nextSnapshotRevision,
+        nextParserRules,
+        nextWhitelist,
       );
-      console.log(`[sync] ${new Date().toISOString()} stored ${items.length} items`);
+      console.log(
+        `[sync] ${new Date().toISOString()} stored ${items.length} items, ${nextParserRules.length} parserRules, ${nextWhitelist.length} whitelist`,
+      );
       json(res, 200, {
         ok: true,
         count: items.length,

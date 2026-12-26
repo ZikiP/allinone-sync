@@ -13,7 +13,7 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 快照接口 | `PUT /api/items` 写入整份快照，`GET /api/items` 读取，`PATCH /api/items/favorite` 只改单条喜爱状态，`PATCH /api/items/open-count` 增量累加播放次数，Bearer 鉴权 |
+| 快照接口 | `PUT /api/items` 写入整份快照（含收藏、`parserRules` 站点解析规则、`settings.whitelist` 收藏范围规则），`GET /api/items` 读取，`PATCH /api/items/favorite` 只改单条喜爱状态，`PATCH /api/items/open-count` 增量累加播放次数，Bearer 鉴权。旧客户端不传规则字段时保留服务端已有规则 |
 | 设备偏好 | `PUT/GET/DELETE/PATCH /api/profiles/:deviceId` 按设备保存播放偏好等设置，`GET /api/profiles` 列出全部；App 卸载重装后按 Android ID 自动恢复 |
 | 高光时刻 | `PUT/GET /api/highlights/:key` 按作品存一条高光时间点，`GET /api/highlights` 列出全部；`at=0` 是删除标记，`clientUpdatedAt` 大的赢 |
 | 续播进度 | `PUT/GET /api/progress/:key` 按作品保存续播位置，`GET /api/progress` 列出全部；`position=0` 是清除标记 |
