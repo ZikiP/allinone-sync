@@ -1,6 +1,7 @@
 # 运行时数据（令牌、快照、SQLite、进度等）不要提交
 data/
 services/*/data/
+backups/
 *.db
 *.db-wal
 *.db-shm

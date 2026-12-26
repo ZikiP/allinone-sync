@@ -64,8 +64,13 @@ allinone-sync/
 │   ├── config.mjs             # services.json + services.local.json 合并与路径解析
 │   ├── logger.mjs             # 按大小轮转的日志器
 │   ├── stats.mjs              # 各服务同步统计适配器
+│   ├── backup.mjs             # 统一备份/恢复核心（快照、manifest、保留策略、恢复）
 │   └── supervisor.mjs         # 子进程管理、健康轮询、自动重启、日志采集
 ├── public/                    # 平台网页面板（零构建）
+├── scripts/
+│   ├── backup.mjs             # 手动/计划任务备份入口
+│   ├── backup.ps1             # Windows 计划任务包装
+│   └── restore.mjs            # 恢复入口（校验 manifest 后还原）
 ├── services/
 │   ├── favour-sync/           # 独立项目：收藏与播放数据同步
 │   ├── zeno-sync/             # 独立项目：Zeno 多端同步（独立版）
@@ -74,6 +79,7 @@ allinone-sync/
 ├── services.json              # 服务编排配置（入库）
 ├── services.local.json        # 本机覆盖配置（可选，不入库）
 ├── start.ps1 / deploy.ps1     # Windows 启动与部署脚本
+├── backups/                   # 本地备份快照（不入库）
 ├── data/                      # 运行时数据（不入库）
 └── logs/                      # 日志（不入库）
 ```
@@ -168,6 +174,8 @@ allinone-sync/
 | `POST /api/services/:id/action` | 操作服务：`{ "action": "start" \| "stop" \| "restart" }` |
 | `GET /api/services/:id/logs?lines=200` | 单个服务日志尾部 |
 | `GET /api/logs?service=platform\|all\|:id&lines=200` | 平台日志、全部服务日志或指定服务日志 |
+| `GET /api/backup` | 备份配置、上次备份状态、是否正在备份 |
+| `POST /api/backup` | 立即执行一次备份（本地 + OneDrive） |
 
 示例：
 
@@ -225,6 +233,74 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8790/api/logs?service=a
 ```
 
 面板右上角可查看平台日志，每个服务卡片上的「日志」按钮可切换查看该服务日志，弹窗打开时每 4 秒自动刷新。
+
+## 云备份与恢复
+
+平台内置统一备份：**活跃数据留在本地，生成一致性快照后复制到 OneDrive 备份目录**，不直接把活跃数据目录交给 OneDrive 同步。
+
+### 备份内容
+
+| 来源 | 导出方式 | 说明 |
+| --- | --- | --- |
+| `favour-sync` | JSON 目录复制 | 复制 `items.json`、`profiles/`、`subtitles/`、`highlights/`、`progress/`、`revision.json`、`privacy.json`、`storage.json` 等；排除 `backups/` 与令牌 |
+| `zeno-sync` / Zeno | `VACUUM INTO` | 生成一致性 SQLite 快照，不复制 `.db-wal` / `.db-shm`，并做 `PRAGMA integrity_check` |
+| `exam-review` | 文件复制 | 只备份 `progress.json`；`daily.json` 是可重建缓存，不备份 |
+| 平台 | 文件复制 | `services.json`、`services.local.json`；令牌默认排除（`includeTokens` 可开） |
+| 日志 | 可选 | `includeLogs: true` 时复制当前 `*.log` |
+
+每份快照包含 `manifest.json`（文件列表、大小、SHA-256、服务摘要、时间），复制到 `<backup.dir>/<YYYYMMDD-HHMMSS>/` 和 OneDrive 对应目录。
+
+### 配置
+
+```json
+"backup": {
+  "dir": "backups",
+  "oneDriveDir": "C:/Users/20195/OneDrive/Backups/allinone-sync",
+  "keepLocal": 14,
+  "keepDaily": 14,
+  "keepWeekly": 8,
+  "keepMonthly": 6,
+  "includeTokens": false,
+  "includeLogs": false,
+  "stateFile": "data/backup-state.json",
+  "logFile": "logs/backup.log",
+  "scheduleTime": "03:30"
+}
+```
+
+`oneDriveDir` 建议放在 `services.local.json` 中（本机路径，不入库）。保留策略：本地按 `keepLocal` 保留最近份数；OneDrive 按「日 14 / 周 8 / 月 6」保留各周期最新一份。未配置 `oneDriveDir` 时只保留本地快照。
+
+### 手动执行
+
+```bash
+node scripts/backup.mjs                  # 本地 + OneDrive
+node scripts/backup.mjs --no-onedrive    # 只生成本地快照
+node scripts/restore.mjs --list          # 列出本地与 OneDrive 可用快照
+node scripts/restore.mjs <快照目录>       # 恢复全部服务
+node scripts/restore.mjs <快照目录> --only favour-sync,exam-review
+```
+
+恢复前会先校验 manifest 的 SHA-256，并把当前现场保存到 `backups/pre-restore-<时间>/`；如果目标服务健康检查仍可达会拒绝恢复（确认要强制可加 `--force`）。恢复 SQLite 时会清理旧 WAL/SHM 并校验完整性；恢复 favour 会保留未备份的令牌并把 `storage.json` 的 `profilesDir` 改回当前数据目录；恢复 exam 会删除 `daily.json` 让服务按恢复后的进度重新生成。
+
+恢复流程建议：
+
+1. 在平台面板停止相关服务（恢复 `zeno-sync` 时同时停止 Zeno 8788，因为两者共用同一个 SQLite 文件）
+2. 执行 `node scripts/restore.mjs <快照目录>`
+3. 在平台面板重新启动服务，确认健康检查通过
+
+### 定时任务与面板
+
+- `deploy.ps1` 会注册每日计划任务 `AllInOneSyncBackup`（默认 `03:30`，来自 `backup.scheduleTime`），执行 `scripts/backup.ps1`；可用 `-SkipBackupTask` 跳过
+- 平台面板顶部有「云备份」条，显示上次备份时间、大小、文件数、快照与 OneDrive 状态，并可点「立即备份」
+- 平台 API：`GET /api/backup` 查看状态，`POST /api/backup` 立即执行备份
+- 备份日志：`logs/backup.log`
+
+### 安全提示
+
+- 默认不备份 `token.txt`（平台、favour、zeno-sync 令牌均排除）；恢复时保留现有令牌，令牌丢失请重新生成
+- OneDrive 个人版云端不是端到端加密；如开启 `includeTokens` 或介意收藏/复习数据上云，请把备份目录放入 OneDrive Personal Vault 或先加密再上传
+- 不要把 `data/`、`Zeno/data/` 等活跃目录直接加入 OneDrive 同步；OneDrive 只接收带时间戳的只增不改快照
+- 建议定期做一次恢复演练，不要等真出事才验证备份可用
 
 ## 接入 Ops
 

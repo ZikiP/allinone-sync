@@ -132,6 +132,27 @@ main { max-width: 1180px; margin: 0 auto; padding: 20px 22px 36px; }
 .tile.warn .value { color: var(--warn); }
 .tile.danger .value { color: var(--danger); }
 
+.backup-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.backup-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.backup-text { display: flex; flex-direction: column; min-width: 0; }
+.backup-text strong { font-size: 13px; }
+.backup-text span { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backup-actions { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.backup-path { font-size: 12px; color: var(--muted); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) { .backup-path { display: none; } }
+
 .banner {
   margin-bottom: 14px;
   padding: 10px 14px;

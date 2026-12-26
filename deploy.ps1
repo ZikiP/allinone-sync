@@ -2,7 +2,9 @@
     [int]$Port = 8790,
     [string]$Root = $PSScriptRoot,
     [string]$TaskName = 'AllInOneSync',
+    [string]$BackupTaskName = 'AllInOneSyncBackup',
     [switch]$SkipTask,
+    [switch]$SkipBackupTask,
     [switch]$SkipTailscale
 )
 
@@ -76,6 +78,38 @@ for ($i = 0; $i -lt 15; $i++) {
 }
 if ($healthy) { Ok "本机健康检查通过 http://127.0.0.1:$Port" } else { Warn "健康检查未通过，查看 $Root\logs\allinone-sync.log 与 $Root\logs\platform.boot.log" }
 
+if (-not $SkipBackupTask) {
+    Step '注册每日云备份计划任务'
+    $backupTime = '03:30'
+    try {
+        $cfg = Get-Content (Join-Path $Root 'services.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($cfg.backup -and $cfg.backup.scheduleTime) { $backupTime = [string]$cfg.backup.scheduleTime }
+    } catch { }
+    $backupScript = Join-Path $Root 'scripts\backup.ps1'
+    if (-not (Test-Path $backupScript)) {
+        Warn "找不到 $backupScript，跳过备份任务"
+    } else {
+        $bAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
+            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$backupScript`""
+        $bTrigger = New-ScheduledTaskTrigger -Daily -At $backupTime
+        $bSettings = New-ScheduledTaskSettingsSet `
+            -AllowStartIfOnBatteries `
+            -DontStopIfGoingOnBatteries `
+            -StartWhenAvailable `
+            -ExecutionTimeLimit (New-TimeSpan -Hours 1) `
+            -MultipleInstances IgnoreNew
+        $bPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive
+        try {
+            Register-ScheduledTask -TaskName $BackupTaskName -Action $bAction -Trigger $bTrigger `
+                -Settings $bSettings -Principal $bPrincipal -Force `
+                -Description 'AllInOne Sync - 每日云备份' | Out-Null
+            Ok "备份计划任务 $BackupTaskName 已注册（每天 $backupTime）"
+        } catch {
+            Warn "备份计划任务注册失败：$($_.Exception.Message)"
+        }
+    }
+}
+
 $publicUrl = ''
 if (-not $SkipTailscale) {
     Step '配置 Tailscale Serve'
@@ -109,3 +143,5 @@ Write-Host ' 三个 sync 服务由平台统一拉起、探活、记录日志。'
 Write-Host ' 在 Ops 面板中把本平台作为服务接入后即可统一启停与看日志。' -ForegroundColor Gray
 Write-Host " 平台日志：$Root\logs\allinone-sync.log" -ForegroundColor DarkGray
 Write-Host " 服务日志：$Root\logs\<服务id>.log" -ForegroundColor DarkGray
+Write-Host " 备份日志：$Root\logs\backup.log" -ForegroundColor DarkGray
+Write-Host " 手动备份：node scripts\backup.mjs   恢复：node scripts\restore.mjs --list" -ForegroundColor DarkGray

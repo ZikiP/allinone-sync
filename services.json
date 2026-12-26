@@ -14,6 +14,19 @@
     "autoStart": true,
     "autoRestart": true
   },
+  "backup": {
+    "dir": "backups",
+    "oneDriveDir": "",
+    "keepLocal": 14,
+    "keepDaily": 14,
+    "keepWeekly": 8,
+    "keepMonthly": 6,
+    "includeTokens": false,
+    "includeLogs": false,
+    "stateFile": "data/backup-state.json",
+    "logFile": "logs/backup.log",
+    "scheduleTime": "03:30"
+  },
   "services": [
     {
       "id": "favour-sync",

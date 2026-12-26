@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, ROOT, VERSION } from './lib/config.mjs';
 import { createLogger } from './lib/logger.mjs';
@@ -21,7 +22,8 @@ const PUBLIC_DIR = path.join(HERE, 'public');
 const STARTED_AT = Date.now();
 
 const config = loadConfig();
-const { platform, services } = config;
+const { platform, services, backup } = config;
+let backupRunning = false;
 const PORT = Number(process.env.PORT || platform.port);
 const HOST = process.env.HOST || platform.host;
 
@@ -102,6 +104,28 @@ function stripBase(pathname) {
   return pathname;
 }
 
+function readBackupState() {
+  try {
+    return JSON.parse(fs.readFileSync(backup.stateFile, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function backupPublicConfig() {
+  return {
+    dir: backup.dir,
+    oneDriveDir: backup.oneDriveDir || '',
+    keepLocal: backup.keepLocal,
+    keepDaily: backup.keepDaily,
+    keepWeekly: backup.keepWeekly,
+    keepMonthly: backup.keepMonthly,
+    includeTokens: backup.includeTokens,
+    includeLogs: backup.includeLogs,
+    scheduleTime: backup.scheduleTime,
+  };
+}
+
 function overview() {
   const states = supervisor.getStates();
   const online = states.filter((s) => s.health && s.health.ok).length;
@@ -129,8 +153,52 @@ function overview() {
       unhealthy: states.filter((s) => s.status === 'unhealthy').length,
       crashed: states.filter((s) => s.status === 'crashed' || s.status === 'failed').length,
     },
+    backup: {
+      config: backupPublicConfig(),
+      state: readBackupState(),
+      running: backupRunning,
+    },
     services: states,
   };
+}
+
+function runBackupProcess() {
+  return new Promise((resolve) => {
+    const script = path.join(HERE, 'scripts', 'backup.mjs');
+    const child = spawn(process.execPath, [script], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        ALLINONE_ROOT: ROOT,
+        ALLINONE_CONFIG: config.configFile,
+        ALLINONE_LOCAL_CONFIG: config.localFile || path.join(ROOT, 'services.local.json'),
+      },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    const append = (chunk) => {
+      output += chunk.toString('utf8');
+      if (output.length > 200000) output = output.slice(-200000);
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+    }, 10 * 60 * 1000);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code: code === null ? 1 : code, output: output.trim() });
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ code: 1, output: String(error.message || error) });
+    });
+  });
 }
 
 function parseLines(value, fallback = 200) {
@@ -210,6 +278,42 @@ const server = http.createServer(async (req, res) => {
 
       if ((pathname === '/api/overview' || pathname === '/api/state') && req.method === 'GET') {
         json(res, 200, overview());
+        return;
+      }
+
+      if (pathname === '/api/backup' && req.method === 'GET') {
+        json(res, 200, {
+          ok: true,
+          config: backupPublicConfig(),
+          state: readBackupState(),
+          running: backupRunning,
+        });
+        return;
+      }
+
+      if (pathname === '/api/backup' && req.method === 'POST') {
+        if (backupRunning) {
+          json(res, 409, { error: '备份正在进行中，请稍候' });
+          return;
+        }
+        backupRunning = true;
+        logger.write('INFO', '[backup] 手动备份开始');
+        try {
+          const result = await runBackupProcess();
+          logger.write('INFO', `[backup] 手动备份结束 code=${result.code}`);
+          if (result.output) logger.write('INFO', `[backup] ${result.output.split(/\r?\n/).join(' | ')}`);
+          json(res, 200, {
+            ok: result.code === 0,
+            code: result.code,
+            output: result.output,
+            state: readBackupState(),
+          });
+        } catch (error) {
+          logger.write('ERROR', `[backup] 手动备份失败：${error.message}`);
+          json(res, 500, { error: String(error.message || error) });
+        } finally {
+          backupRunning = false;
+        }
         return;
       }
 

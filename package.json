@@ -10,8 +10,8 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test tests/platform.test.mjs services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs",
-    "test:platform": "node --test tests/platform.test.mjs",
+    "test": "node --test tests/platform.test.mjs tests/backup.test.mjs services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs",
+    "test:platform": "node --test tests/platform.test.mjs tests/backup.test.mjs",
     "test:services": "node --test services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs"
   },
   "keywords": [

@@ -4,6 +4,11 @@ const els = {
   statusLine: $('#statusLine'),
   onlineBadge: $('#onlineBadge'),
   summary: $('#summary'),
+  backupBar: $('#backupBar'),
+  backupDot: $('#backupDot'),
+  backupInfo: $('#backupInfo'),
+  backupPath: $('#backupPath'),
+  backupBtn: $('#backupBtn'),
   banner: $('#banner'),
   cards: $('#cards'),
   emptyHint: $('#emptyHint'),
@@ -27,6 +32,7 @@ const els = {
 
 let currentLog = null;
 let busy = false;
+let backupBusy = false;
 let lastOverview = null;
 let logTimer = null;
 
@@ -189,6 +195,67 @@ function makeTile(label, value, cls = '') {
   return tile;
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function renderBackup(data) {
+  const backup = data.backup;
+  if (!backup || !backup.config) {
+    els.backupBar.hidden = true;
+    return;
+  }
+  els.backupBar.hidden = false;
+  const state = backup.state;
+  const running = Boolean(backup.running) || backupBusy;
+  els.backupBtn.disabled = running;
+  els.backupBtn.textContent = running ? '备份中…' : '立即备份';
+  els.backupPath.textContent = backup.config.oneDriveDir ? `OneDrive: ${backup.config.oneDriveDir}` : '未配置 OneDrive，仅本地';
+  els.backupPath.title = els.backupPath.textContent;
+
+  if (running && !state) {
+    els.backupDot.className = 'dot warn';
+    els.backupInfo.textContent = '正在生成备份快照…';
+    return;
+  }
+  if (!state) {
+    els.backupDot.className = 'dot';
+    els.backupInfo.textContent = `尚未备份 · 计划每天 ${backup.config.scheduleTime}`;
+    return;
+  }
+  const at = state.lastRun ? formatTime(Date.parse(state.lastRun)) : '—';
+  if (state.ok) {
+    els.backupDot.className = 'dot on';
+    const where = state.oneDriveSnapshot ? '已同步 OneDrive' : '仅本地快照';
+    els.backupInfo.textContent = `上次备份 ${at} · ${formatBytes(state.bytes)} · ${state.files} 个文件 · ${where} · 快照 ${state.snapshot}`;
+    els.backupInfo.title = state.oneDriveSnapshot || state.snapshotDir || '';
+  } else {
+    els.backupDot.className = 'dot err';
+    els.backupInfo.textContent = `上次备份失败 ${at} · ${state.error || '未知错误'}`;
+    els.backupInfo.title = state.error || '';
+  }
+}
+
+async function runBackupNow() {
+  if (backupBusy) return;
+  backupBusy = true;
+  els.backupBtn.disabled = true;
+  els.backupBtn.textContent = '备份中…';
+  toast('正在生成备份快照…');
+  try {
+    const data = await api('./api/backup', { method: 'POST' });
+    toast(data.ok ? '备份完成' : `备份失败（退出码 ${data.code}）`, !data.ok);
+  } catch (error) {
+    toast(`备份失败：${error.message}`, true);
+  } finally {
+    backupBusy = false;
+    await loadState(true);
+  }
+}
+
 function renderCard(service) {
   const card = el('article', 'card');
   const state = statusInfo(service);
@@ -250,6 +317,7 @@ async function loadState(silent = false) {
     els.cards.replaceChildren(...data.services.map(renderCard));
     els.emptyHint.hidden = data.services.length > 0;
     renderSummary(data);
+    renderBackup(data);
     const online = data.summary?.online ?? 0;
     const total = data.summary?.total ?? 0;
     els.onlineBadge.hidden = false;
@@ -323,6 +391,7 @@ async function refreshLogs(silent = false) {
 els.refresh.addEventListener('click', () => loadState());
 els.tokenBtn.addEventListener('click', () => openTokenDialog(''));
 els.platformLogBtn.addEventListener('click', () => showLogs('platform'));
+els.backupBtn.addEventListener('click', runBackupNow);
 
 els.tokenForm.addEventListener('submit', (event) => {
   event.preventDefault();

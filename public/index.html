@@ -38,6 +38,19 @@
 
   <main>
     <section class="summary" id="summary" hidden></section>
+    <section class="backup-bar" id="backupBar" hidden>
+      <div class="backup-main">
+        <span class="dot" id="backupDot"></span>
+        <div class="backup-text">
+          <strong>云备份</strong>
+          <span id="backupInfo">尚未备份</span>
+        </div>
+      </div>
+      <div class="backup-actions">
+        <span class="backup-path" id="backupPath"></span>
+        <button type="button" class="btn primary" id="backupBtn">立即备份</button>
+      </div>
+    </section>
     <div class="banner" id="banner" hidden></div>
     <section class="cards" id="cards"></section>
     <p class="hint" id="emptyHint" hidden>还没有配置任何 sync 服务，请编辑 services.json。</p>
