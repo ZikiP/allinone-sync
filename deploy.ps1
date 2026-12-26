@@ -31,11 +31,21 @@ if (-not (Test-Path "$Root\data\token.txt")) {
 $token = (Get-Content "$Root\data\token.txt" -Raw).Trim()
 
 if (-not $SkipTask) {
-    Step '注册登录自启计划任务'
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($isAdmin) { Step '注册 S4U 开机自启计划任务' } else { Step '注册登录自启计划任务' }
     $account = "$env:USERDOMAIN\$env:USERNAME"
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Root\start.ps1`""
-    $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+    if ($isAdmin) {
+        $trigger = New-ScheduledTaskTrigger -AtStartup
+        $trigger.Delay = 'PT15S'
+        $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType S4U -RunLevel Highest
+        $taskDesc = 'AllInOne Sync - 多设备同步服务平台（S4U 开机自启）'
+    } else {
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+        $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive
+        $taskDesc = 'AllInOne Sync - 多设备同步服务平台'
+    }
     $settings = New-ScheduledTaskSettingsSet `
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries `
@@ -44,12 +54,11 @@ if (-not $SkipTask) {
         -RestartInterval (New-TimeSpan -Minutes 1) `
         -ExecutionTimeLimit ([TimeSpan]::Zero) `
         -MultipleInstances IgnoreNew
-    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive
     try {
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
             -Settings $settings -Principal $principal -Force `
-            -Description 'AllInOne Sync - 多设备同步服务平台' | Out-Null
-        Ok "计划任务 $TaskName 已注册（登录自启）"
+            -Description $taskDesc | Out-Null
+        if ($isAdmin) { Ok "计划任务 $TaskName 已注册（S4U 开机自启）" } else { Ok "计划任务 $TaskName 已注册（登录自启）" }
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 1
         $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -98,12 +107,16 @@ if (-not $SkipBackupTask) {
             -StartWhenAvailable `
             -ExecutionTimeLimit (New-TimeSpan -Hours 1) `
             -MultipleInstances IgnoreNew
-        $bPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive
+        if ($isAdmin) {
+            $bPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Highest
+        } else {
+            $bPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive
+        }
         try {
             Register-ScheduledTask -TaskName $BackupTaskName -Action $bAction -Trigger $bTrigger `
                 -Settings $bSettings -Principal $bPrincipal -Force `
                 -Description 'AllInOne Sync - 每日云备份' | Out-Null
-            Ok "备份计划任务 $BackupTaskName 已注册（每天 $backupTime）"
+            if ($isAdmin) { Ok "备份计划任务 $BackupTaskName 已注册（每天 $backupTime，S4U 无人值守）" } else { Ok "备份计划任务 $BackupTaskName 已注册（每天 $backupTime）" }
         } catch {
             Warn "备份计划任务注册失败：$($_.Exception.Message)"
         }

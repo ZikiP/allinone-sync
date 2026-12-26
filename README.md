@@ -346,7 +346,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy.ps1
 4. 配置 Tailscale Serve：`/sync` → 8790，`/zeno-sync` → 8794；
 5. 输出平台地址与令牌。
 
-可用参数：`-Port 8790`、`-SkipTask`、`-SkipTailscale`。
+可用参数：`-Port 8790`、`-SkipTask`、`-SkipBackupTask`、`-SkipTailscale`。以管理员身份运行时平台任务与备份任务都会注册为 S4U（开机/定时无人值守）；普通权限运行时回退为登录会话任务。
+
+已有部署想单独改成 S4U 无人值守时，用管理员 PowerShell 分别执行一次：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-platform-task.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-backup-task.ps1 -RunNow
+```
 
 三个服务也可以脱离平台单独运行，各自目录下的 `start.ps1` 已改为相对路径启动：
 
