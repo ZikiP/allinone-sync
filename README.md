@@ -300,7 +300,7 @@ node scripts/restore.mjs <快照目录> --only favour-sync,exam-review
 - 默认不备份 `token.txt`（平台、favour、zeno-sync 令牌均排除）；恢复时保留现有令牌，令牌丢失请重新生成
 - OneDrive 个人版云端不是端到端加密；如开启 `includeTokens` 或介意收藏/复习数据上云，请把备份目录放入 OneDrive Personal Vault 或先加密再上传
 - 面板会检查上次成功备份时间，超过 36 小时或上次失败时「云备份」条会高亮提醒；备份日志在 `logs/backup.log`
-- `AllInOneSyncBackup` 计划任务以当前用户登录会话运行，关机/未登录错过时会在下次登录补跑；如需无人值守请用管理员权限改为 S4U 任务
+- `AllInOneSyncBackup` 计划任务默认以当前用户登录会话运行，关机/未登录错过时会在下次登录补跑；如需无需保持登录的 S4U 无人值守任务，用管理员 PowerShell 执行一次 `scripts\install-backup-task.ps1`（可加 `-RunNow` 立即验证）
 - 不要把 `data/`、`Zeno/data/` 等活跃目录直接加入 OneDrive 同步；OneDrive 只接收带时间戳的只增不改快照
 - 建议定期做一次恢复演练，不要等真出事才验证备份可用
 
