@@ -228,9 +228,10 @@ function renderBackup(data) {
   }
   const at = state.lastRun ? formatTime(Date.parse(state.lastRun)) : '—';
   if (state.ok) {
-    els.backupDot.className = 'dot on';
+    els.backupDot.className = backup.stale ? 'dot warn' : 'dot on';
     const where = state.oneDriveSnapshot ? '已同步 OneDrive' : '仅本地快照';
-    els.backupInfo.textContent = `上次备份 ${at} · ${formatBytes(state.bytes)} · ${state.files} 个文件 · ${where} · 快照 ${state.snapshot}`;
+    const staleNote = backup.stale ? ' · 已超过 36 小时未备份' : '';
+    els.backupInfo.textContent = `上次备份 ${at} · ${formatBytes(state.bytes)} · ${state.files} 个文件 · ${where} · 快照 ${state.snapshot}${staleNote}`;
     els.backupInfo.title = state.oneDriveSnapshot || state.snapshotDir || '';
   } else {
     els.backupDot.className = 'dot err';

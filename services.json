@@ -17,7 +17,7 @@
   "backup": {
     "dir": "backups",
     "oneDriveDir": "",
-    "keepLocal": 14,
+    "keepLocal": 7,
     "keepDaily": 14,
     "keepWeekly": 8,
     "keepMonthly": 6,

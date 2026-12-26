@@ -130,6 +130,12 @@ function overview() {
   const states = supervisor.getStates();
   const online = states.filter((s) => s.health && s.health.ok).length;
   const running = states.filter((s) => s.running).length;
+  const backupState = readBackupState();
+  const backupStale =
+    !backupState ||
+    backupState.ok !== true ||
+    !backupState.lastRun ||
+    Date.now() - Date.parse(backupState.lastRun) > 36 * 60 * 60 * 1000;
   return {
     ok: true,
     platform: {
@@ -155,8 +161,9 @@ function overview() {
     },
     backup: {
       config: backupPublicConfig(),
-      state: readBackupState(),
+      state: backupState,
       running: backupRunning,
+      stale: backupStale,
     },
     services: states,
   };
@@ -360,7 +367,7 @@ const server = http.createServer(async (req, res) => {
           let result;
           let ready = null;
           if (action === 'start') {
-            result = supervisor.start(serviceId);
+            result = await supervisor.start(serviceId);
             ready = await supervisor.waitReady(serviceId);
           } else if (action === 'stop') {
             result = await supervisor.stop(serviceId);
@@ -428,13 +435,15 @@ server.listen(PORT, HOST, () => {
   supervisor.startPolling();
 
   if (platform.autoStart !== false) {
-    for (const svc of services) {
-      try {
-        supervisor.start(svc.id);
-      } catch (error) {
-        logger.write('ERROR', `[platform] 自动启动 ${svc.id} 失败：${error.message}`);
+    (async () => {
+      for (const svc of services) {
+        try {
+          await supervisor.start(svc.id);
+        } catch (error) {
+          logger.write('ERROR', `[platform] 自动启动 ${svc.id} 失败：${error.message}`);
+        }
       }
-    }
+    })();
   }
 });
 

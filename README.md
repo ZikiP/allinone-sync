@@ -17,7 +17,7 @@
 
 平台自身监听 **8790**，提供：
 
-- **进程管理**：拉起、停止、重启每个 sync 服务；异常退出自动退避重启
+- **进程管理**：拉起、停止、重启每个 sync 服务；异常退出自动退避重启；启动前自动清理占用目标端口的残留孤儿进程
 - **统一探活**：定时检查每个服务的健康接口，状态变化写入日志
 - **同步统计**：把三个服务不同结构的健康数据归一成统一字段展示
 - **日志**：平台日志 + 每个服务独立日志（捕获子进程 stdout/stderr），按大小轮转
@@ -160,7 +160,7 @@ allinone-sync/
 }
 ```
 
-> `zeno-sync` 默认使用自己的 `data/zeno-sync/zeno.db`；把 `DB_PATH` 指向现有 Zeno 的数据库即可与 Zeno 共用同一份同步数据（SQLite WAL 支持同机多进程读写）。
+> `zeno-sync` 默认使用自己的 `data/zeno-sync/zeno.db`；本机部署时把 `DB_PATH` 指向现有 Zeno 数据库，并在 Zeno 启动脚本中设置 `ZENO_SYNC_PROXY_URL=http://127.0.0.1:8794` 与 `ZENO_SYNC_PROXY_TOKEN`（取自 `data/zeno-sync/token.txt`），让 Zeno 的 `/api/sync/*` 统一代理给 `zeno-sync`。这样 SQLite 只由 `zeno-sync` 单进程写入，Zeno 本体只读数据库，避免双写耦合。
 
 ## 平台 API
 
@@ -256,7 +256,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8790/api/logs?service=a
 "backup": {
   "dir": "backups",
   "oneDriveDir": "C:/Users/20195/OneDrive/Backups/allinone-sync",
-  "keepLocal": 14,
+  "keepLocal": 7,
   "keepDaily": 14,
   "keepWeekly": 8,
   "keepMonthly": 6,
@@ -299,6 +299,8 @@ node scripts/restore.mjs <快照目录> --only favour-sync,exam-review
 
 - 默认不备份 `token.txt`（平台、favour、zeno-sync 令牌均排除）；恢复时保留现有令牌，令牌丢失请重新生成
 - OneDrive 个人版云端不是端到端加密；如开启 `includeTokens` 或介意收藏/复习数据上云，请把备份目录放入 OneDrive Personal Vault 或先加密再上传
+- 面板会检查上次成功备份时间，超过 36 小时或上次失败时「云备份」条会高亮提醒；备份日志在 `logs/backup.log`
+- `AllInOneSyncBackup` 计划任务以当前用户登录会话运行，关机/未登录错过时会在下次登录补跑；如需无人值守请用管理员权限改为 S4U 任务
 - 不要把 `data/`、`Zeno/data/` 等活跃目录直接加入 OneDrive 同步；OneDrive 只接收带时间戳的只增不改快照
 - 建议定期做一次恢复演练，不要等真出事才验证备份可用
 
@@ -372,6 +374,8 @@ powershell -NoProfile -File services\exam-review\start.ps1
 
 默认端口 8794，数据库默认 `data/zeno-sync/zeno.db`，可用 `DB_PATH` 指向已有 Zeno 数据库。访问令牌优先取 `SYNC_TOKEN`，否则读取数据目录下 `token.txt`（首次启动自动生成）。Zeno 前端可在「设置 → 同步」里把同步服务地址指向本服务（例如 `https://<host>/zeno-sync`）。
 
+本机部署让 Zeno 本体（8788）只监听 `127.0.0.1`，并通过 `ZENO_SYNC_PROXY_URL` 把 `/api/sync/*` 代理到 `zeno-sync`；`zeno-sync` 是数据库唯一写入者，Zeno 只读数据库用于代理白名单/插件信息，避免两个进程同时写 SQLite。
+
 ### services/exam-review
 
 事业编复习站点与进度同步服务：
@@ -397,7 +401,8 @@ npm test
 ## 安全说明
 
 - 平台管理 API 与面板使用 Bearer 令牌鉴权，令牌保存在 `data/token.txt`，不要提交到仓库。
-- `favour-sync` 默认监听 `0.0.0.0` 以支持家庭局域网直连，接口仍需要 Bearer 令牌；公共网络请改回 `127.0.0.1` 或挂 HTTPS 反代。
+- `favour-sync` 默认监听 `0.0.0.0` 以支持家庭局域网直连，接口仍需要 Bearer 令牌；不需要局域网直连时在 `services.local.json` 里把该服务 `"host"` 设为 `"127.0.0.1"`，或挂 HTTPS 反代。
+- Zeno（8788）、`zeno-sync`（8794）、exam（8793）、平台（8790）、Ops（8791）都只监听 `127.0.0.1`，统一经 Tailscale Serve 访问。
 - 建议只通过 Tailscale 等私有网络暴露平台与各服务。
 - `data/`、`logs/`、`services.local.json`、`*.db` 已加入 `.gitignore`，不会包含运行时数据与令牌。
 

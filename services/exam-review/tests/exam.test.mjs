@@ -266,6 +266,10 @@ test('exam-review：健康检查、进度同步与每日清单', async () => {
     assert.equal(final.state.pointState.p1, 'ok');
     assert.equal(final.state.dailyDone['2027-01-15'].t, true);
     assert.ok(fs.existsSync(path.join(dataDir, 'progress.json')));
+
+    const healthWithProgress = await (await fetch(base + '/api/health')).json();
+    assert.equal(healthWithProgress.progressUpdatedAt, final.updatedAt);
+    assert.ok(healthWithProgress.progressEntries > 0);
   } finally {
     await new Promise((resolve) => {
       if (child.exitCode !== null) return resolve();

@@ -149,7 +149,18 @@ const server = http.createServer(async (req, res) => {
   const sub = stripBase(pathname);
 
   if (sub === '/api/health') {
-    sendJson(res, 200, { ok: true, service: 'exam-review' });
+    const doc = readProgressDoc();
+    const entryCount =
+      Object.keys(doc.state.pointState).length +
+      Object.keys(doc.state.newsRead).length +
+      Object.keys(doc.state.stars).length +
+      Object.values(doc.state.dailyDone).reduce((sum, map) => sum + Object.keys(map).length, 0);
+    sendJson(res, 200, {
+      ok: true,
+      service: 'exam-review',
+      progressUpdatedAt: doc.updatedAt,
+      progressEntries: entryCount,
+    });
     return;
   }
 
