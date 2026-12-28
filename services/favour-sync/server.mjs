@@ -20,9 +20,26 @@ const SYNC_STATE_FILE = path.join(DATA_DIR, 'sync-state.json');
 const PRIVACY_FILE = path.join(DATA_DIR, 'privacy.json');
 const REVISION_FILE = path.join(DATA_DIR, 'revision.json');
 const DELETED_PROFILES_FILE = path.join(DATA_DIR, 'deleted-profiles.json');
+const TOMBSTONE_LEDGER_FILE = path.join(DATA_DIR, 'tombstone-ledger.json');
 const DEFAULT_PROFILES_DIR = path.join(DATA_DIR, 'profiles');
 /** 每次覆盖快照前留一份备份，滚动保留最近这些份。 */
 const KEEP_BACKUPS = 10;
+/** 播放次数幂等请求记录：保留 30 天，最多 2000 条，随快照原子落盘。 */
+const OPEN_COUNT_REQUEST_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const OPEN_COUNT_REQUEST_MAX = 2000;
+
+function parseTtlDays(raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** 删除墓碑生命周期：活动墓碑默认保留 90 天，清理后进入紧凑账本再拦截旧设备 180 天。 */
+const TOMBSTONE_TTL_DAYS = parseTtlDays(process.env.FAVOUR_TOMBSTONE_TTL_DAYS, 90);
+const TOMBSTONE_TTL_MS = TOMBSTONE_TTL_DAYS * 24 * 60 * 60 * 1000;
+const TOMBSTONE_LEDGER_TTL_DAYS = parseTtlDays(process.env.FAVOUR_TOMBSTONE_LEDGER_TTL_DAYS, 180);
+const TOMBSTONE_LEDGER_TTL_MS = TOMBSTONE_LEDGER_TTL_DAYS * 24 * 60 * 60 * 1000;
+const TOMBSTONE_GC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** 设备 ID 由 App 侧生成（十六进制摘要），只允许安全字符，避免路径穿越。 */
 const PROFILE_ID = /^[a-z0-9]{8,64}$/i;
 
@@ -132,22 +149,55 @@ snapshot = normalizeSnapshot(snapshot);
  * 客户端用已知修订号做乐观并发校验，避免依赖各设备系统时间。
  */
 let serverRevision = Number(snapshot?.revision) || 0;
-try {
-  const stored = JSON.parse(fs.readFileSync(REVISION_FILE, 'utf8'));
-  const value = Number(stored?.revision);
-  if (Number.isFinite(value) && value > serverRevision) serverRevision = Math.trunc(value);
-} catch {
-  // 首次运行没有 revision.json
+/** revision.json 存在但损坏/不可读时锁住写入，避免悄悄从更小修订号重新开始。 */
+let revisionBroken = false;
+{
+  let raw = null;
+  try {
+    raw = fs.readFileSync(REVISION_FILE, 'utf8');
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      revisionBroken = true;
+      console.error(`[revision] 读取 revision.json 失败，已拒绝写操作: ${error?.message || error}`);
+    }
+  }
+  if (raw !== null) {
+    try {
+      const stored = JSON.parse(raw);
+      const value = Number(stored?.revision);
+      if (!Number.isFinite(value) || value < 0) throw new Error('revision 字段非法');
+      serverRevision = Math.max(serverRevision, Math.trunc(value));
+    } catch (error) {
+      revisionBroken = true;
+      console.error(`[revision] revision.json 损坏，已拒绝写操作以避免修订号回退: ${error?.message || error}`);
+    }
+  }
 }
 
+/**
+ * 分配并落盘修订号。写盘失败必须抛出错误，不能只改内存继续写入；
+ * 调用方通过 allocateRevisionOrReply 把失败明确返回给客户端。
+ */
 function allocateRevision() {
-  serverRevision = Math.max(serverRevision, Number(snapshot?.revision) || 0) + 1;
+  if (revisionBroken) throw new Error('revision.json 损坏或不可读，已拒绝写入');
+  const next = Math.max(serverRevision, Number(snapshot?.revision) || 0) + 1;
+  writeJsonAtomic(REVISION_FILE, { revision: next });
+  serverRevision = next;
+  return next;
+}
+
+function allocateRevisionOrReply(res) {
   try {
-    writeJsonAtomic(REVISION_FILE, { revision: serverRevision });
-  } catch {
-    // 写盘失败不影响内存中的单调递增
+    return allocateRevision();
+  } catch (error) {
+    console.error(`[revision] 修订号写盘失败，已拒绝本次写入: ${error?.message || error}`);
+    json(res, 500, {
+      error: '修订号写盘失败，已拒绝本次写入',
+      code: 'revision_persist_failed',
+      detail: error?.message || '',
+    });
+    return null;
   }
-  return serverRevision;
 }
 
 function recordRevision(record) {
@@ -196,6 +246,229 @@ function saveDeletedProfiles() {
   const tmp = DELETED_PROFILES_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(deletedProfiles, null, 2), 'utf8');
   fs.renameSync(tmp, DELETED_PROFILES_FILE);
+}
+
+/**
+ * 过期墓碑账本：活动墓碑（字幕/高光/进度的删除记录与设备删除墓碑）超过保留期被清理后，
+ * 在紧凑账本里继续保留 key 与删除版本，用来拦截离线很久的旧设备把已删除内容重新上传。
+ * 账本本身超过 FAVOUR_TOMBSTONE_LEDGER_TTL_DAYS 后才彻底遗忘该 key。
+ */
+function cleanLedgerEntry(kind, key, raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const positive = (value) => {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+  };
+  const revision = Number(raw.revision);
+  if (!Number.isFinite(revision) || revision < 0) return null;
+  const entry = {
+    key,
+    deleted: true,
+    deletedAt: positive(raw.deletedAt),
+    clientUpdatedAt: positive(raw.clientUpdatedAt),
+    revision: Math.trunc(revision),
+    updatedAt: positive(raw.updatedAt),
+    purgedAt: positive(raw.purgedAt),
+  };
+  if (kind === 'highlights') entry.at = 0;
+  if (kind === 'progress') {
+    entry.position = 0;
+    const duration = Number(raw.duration);
+    entry.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  }
+  return entry;
+}
+
+function cleanLedgerSection(kind, raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!PROFILE_ID.test(key)) continue;
+    const entry = cleanLedgerEntry(kind, key, value);
+    if (entry) out[key] = entry;
+  }
+  return out;
+}
+
+let tombstoneLedger = { subtitles: {}, highlights: {}, progress: {} };
+try {
+  const stored = JSON.parse(fs.readFileSync(TOMBSTONE_LEDGER_FILE, 'utf8'));
+  tombstoneLedger = {
+    subtitles: cleanLedgerSection('subtitles', stored?.subtitles),
+    highlights: cleanLedgerSection('highlights', stored?.highlights),
+    progress: cleanLedgerSection('progress', stored?.progress),
+  };
+} catch (error) {
+  if (error?.code !== 'ENOENT') {
+    console.error(`[tombstone] 读取墓碑账本失败，按空账本继续: ${error?.message || error}`);
+  }
+}
+
+function saveTombstoneLedger() {
+  const tmp = TOMBSTONE_LEDGER_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(tombstoneLedger, null, 2), 'utf8');
+  fs.renameSync(tmp, TOMBSTONE_LEDGER_FILE);
+}
+
+function ledgerSection(kind) {
+  if (!tombstoneLedger[kind] || typeof tombstoneLedger[kind] !== 'object') {
+    tombstoneLedger[kind] = {};
+  }
+  return tombstoneLedger[kind];
+}
+
+function maxMs(...values) {
+  let max = 0;
+  for (const value of values) {
+    const num = Number(value);
+    if (Number.isFinite(num) && num > max) max = Math.trunc(num);
+  }
+  return max;
+}
+
+/** 清理超过保留期的删除墓碑并写入账本；保留期内墓碑、正常数据与干净模式数据不动。 */
+function runTombstoneGc(now = Date.now()) {
+  const result = {
+    at: now,
+    ttlDays: TOMBSTONE_TTL_DAYS,
+    ledgerTtlDays: TOMBSTONE_LEDGER_TTL_DAYS,
+    skipped: false,
+    removed: { subtitles: 0, highlights: 0, progress: 0, deletedProfiles: 0 },
+    ledgerPruned: 0,
+  };
+  if (cleanMode) {
+    result.skipped = true;
+    return result;
+  }
+  if (TOMBSTONE_TTL_MS <= 0) return result;
+
+  let ledgerChanged = false;
+  const purgeLedger = (kind) => {
+    if (TOMBSTONE_LEDGER_TTL_MS <= 0) return;
+    const section = ledgerSection(kind);
+    for (const [key, entry] of Object.entries(section)) {
+      if (entry.purgedAt > 0 && now - entry.purgedAt >= TOMBSTONE_LEDGER_TTL_MS) {
+        delete section[key];
+        result.ledgerPruned += 1;
+        ledgerChanged = true;
+      }
+    }
+  };
+  purgeLedger('subtitles');
+  purgeLedger('highlights');
+  purgeLedger('progress');
+
+  // 字幕墓碑
+  try {
+    const names = fs.readdirSync(SUBTITLES_DIR).filter((name) => name.endsWith('.json'));
+    for (const name of names) {
+      const key = name.slice(0, -'.json'.length);
+      const data = readSubtitle(key);
+      if (!isSubtitleDeleted(data)) continue;
+      const versionMs = maxMs(data.deletedAt, data.clientUpdatedAt, data.updatedAt);
+      if (versionMs <= 0 || now - versionMs < TOMBSTONE_TTL_MS) continue;
+      ledgerSection('subtitles')[key] = cleanLedgerEntry('subtitles', key, {
+        deletedAt: data.deletedAt,
+        clientUpdatedAt: subtitleModifiedAt(data),
+        revision: recordRevision(data),
+        updatedAt: data.updatedAt,
+        purgedAt: now,
+      });
+      ledgerChanged = true;
+      try {
+        fs.unlinkSync(subtitleFile(key));
+        result.removed.subtitles += 1;
+      } catch (error) {
+        console.error(`[tombstone] 清理字幕墓碑失败 ${key}: ${error?.message || error}`);
+      }
+    }
+  } catch (error) {
+    console.error(`[tombstone] 扫描字幕墓碑失败: ${error?.message || error}`);
+  }
+
+  // 高光墓碑（at=0）
+  try {
+    const names = fs.readdirSync(HIGHLIGHTS_DIR).filter((name) => name.endsWith('.json'));
+    for (const name of names) {
+      const key = name.slice(0, -'.json'.length);
+      const data = readHighlight(key);
+      if (!data || Number(data.at) !== 0) continue;
+      const versionMs = maxMs(data.updatedAt, data.clientUpdatedAt);
+      if (versionMs <= 0 || now - versionMs < TOMBSTONE_TTL_MS) continue;
+      ledgerSection('highlights')[key] = cleanLedgerEntry('highlights', key, {
+        clientUpdatedAt: data.clientUpdatedAt,
+        revision: recordRevision(data),
+        updatedAt: data.updatedAt,
+        purgedAt: now,
+      });
+      ledgerChanged = true;
+      try {
+        fs.unlinkSync(highlightFile(key));
+        result.removed.highlights += 1;
+      } catch (error) {
+        console.error(`[tombstone] 清理高光墓碑失败 ${key}: ${error?.message || error}`);
+      }
+    }
+  } catch (error) {
+    console.error(`[tombstone] 扫描高光墓碑失败: ${error?.message || error}`);
+  }
+
+  // 进度清除墓碑（position=0）
+  try {
+    const names = fs.readdirSync(PROGRESS_DIR).filter((name) => name.endsWith('.json'));
+    for (const name of names) {
+      const key = name.slice(0, -'.json'.length);
+      const data = readProgress(key);
+      if (!data || !(Number(data.position) <= 0)) continue;
+      const versionMs = maxMs(data.updatedAt, data.clientUpdatedAt);
+      if (versionMs <= 0 || now - versionMs < TOMBSTONE_TTL_MS) continue;
+      ledgerSection('progress')[key] = cleanLedgerEntry('progress', key, {
+        clientUpdatedAt: data.clientUpdatedAt,
+        revision: recordRevision(data),
+        updatedAt: data.updatedAt,
+        duration: data.duration,
+        purgedAt: now,
+      });
+      ledgerChanged = true;
+      try {
+        fs.unlinkSync(progressFile(key));
+        result.removed.progress += 1;
+      } catch (error) {
+        console.error(`[tombstone] 清理进度墓碑失败 ${key}: ${error?.message || error}`);
+      }
+    }
+  } catch (error) {
+    console.error(`[tombstone] 扫描进度墓碑失败: ${error?.message || error}`);
+  }
+
+  // 设备删除墓碑：超过保留期后遗忘，旧设备重新上线会被当作全新设备注册
+  let deletedChanged = false;
+  for (const [id, at] of Object.entries(deletedProfiles)) {
+    if (Number(at) > 0 && now - Number(at) >= TOMBSTONE_TTL_MS) {
+      delete deletedProfiles[id];
+      result.removed.deletedProfiles += 1;
+      deletedChanged = true;
+    }
+  }
+  if (deletedChanged) saveDeletedProfiles();
+
+  if (ledgerChanged) saveTombstoneLedger();
+  const removedTotal = Object.values(result.removed).reduce((sum, value) => sum + value, 0);
+  if (removedTotal > 0 || result.ledgerPruned > 0) {
+    console.log(
+      `[tombstone] gc removed subtitles=${result.removed.subtitles} highlights=${result.removed.highlights} ` +
+        `progress=${result.removed.progress} profiles=${result.removed.deletedProfiles} ledgerPruned=${result.ledgerPruned}`,
+    );
+  }
+  return result;
+}
+
+function autoRunTombstoneGc() {
+  try {
+    runTombstoneGc();
+  } catch (error) {
+    console.error(`[tombstone] 自动清理失败: ${error?.message || error}`);
+  }
 }
 
 const MIME = {
@@ -418,6 +691,43 @@ function writeJsonAtomic(file, data) {
   fs.renameSync(tmp, file);
 }
 
+/** 清理播放次数幂等请求记录：字段非法直接丢弃，避免把坏数据写回快照。 */
+function cleanOpenCountRequests(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof key !== 'string' || !key || key.length > 200) continue;
+    if (!value || typeof value !== 'object') continue;
+    const id = typeof value.id === 'string' ? value.id : '';
+    const delta = Math.trunc(Number(value.delta));
+    const openCount = Math.trunc(Number(value.openCount));
+    const openCountRevision = Math.trunc(Number(value.openCountRevision));
+    const updatedAt = Math.trunc(Number(value.updatedAt));
+    if (!id || !Number.isFinite(delta) || delta < 1) continue;
+    if (!Number.isFinite(openCount) || openCount < 0) continue;
+    if (!Number.isFinite(openCountRevision) || openCountRevision < 0) continue;
+    out[key] = {
+      id,
+      delta,
+      openCount,
+      openCountRevision,
+      updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : 0,
+    };
+  }
+  return out;
+}
+
+function pruneOpenCountRequests(raw, now = Date.now()) {
+  const map = cleanOpenCountRequests(raw);
+  const entries = Object.entries(map)
+    .filter(([, value]) => value.updatedAt <= 0 || now - value.updatedAt <= OPEN_COUNT_REQUEST_TTL_MS)
+    .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
+    .slice(-OPEN_COUNT_REQUEST_MAX);
+  const out = {};
+  for (const [key, value] of entries) out[key] = value;
+  return out;
+}
+
 function writeSnapshot(
   items,
   actressAvatars = {},
@@ -425,6 +735,7 @@ function writeSnapshot(
   revision = Number(snapshot?.revision) || 0,
   parserRules = Array.isArray(snapshot?.parserRules) ? snapshot.parserRules : [],
   whitelist = snapshot?.settings && Array.isArray(snapshot.settings.whitelist) ? snapshot.settings.whitelist : [],
+  openCountRequests = snapshot?.openCountRequests || {},
 ) {
   // 先备份再覆盖：备份失败就中止，宁可这次同步报错也不丢唯一一份数据
   if (fs.existsSync(ITEMS_FILE)) {
@@ -447,6 +758,7 @@ function writeSnapshot(
     actressMeta,
     parserRules,
     settings: { whitelist },
+    openCountRequests: cleanOpenCountRequests(openCountRequests),
   };
   writeJsonAtomic(ITEMS_FILE, next);
   snapshot = next;
@@ -874,9 +1186,10 @@ async function handleRequest(req, res) {
 
   if (pathname === '/api/health') {
     json(res, 200, {
-      ok: !itemsBroken,
+      ok: !itemsBroken && !revisionBroken,
       revision: Number(snapshot.revision) || 0,
       serverRevision,
+      revisionBroken,
       updatedAt: snapshot.updatedAt,
       syncedAt: lastSyncedAt,
       count: snapshot.items.length,
@@ -970,7 +1283,8 @@ async function handleRequest(req, res) {
       });
       return;
     }
-    const nextFavoriteRevision = allocateRevision();
+    const nextFavoriteRevision = allocateRevisionOrReply(res);
+    if (nextFavoriteRevision === null) return;
     if (!baseCheck.provided) stamp = Math.max(stamp, storedStamp);
     const items = snapshot.items.slice();
     items[index] = {
@@ -1024,27 +1338,89 @@ async function handleRequest(req, res) {
       json(res, 400, { error: 'id 与 delta(1..100) 必填' });
       return;
     }
+    let requestId = '';
+    if (payload && payload.requestId !== undefined && payload.requestId !== null) {
+      if (typeof payload.requestId !== 'string') {
+        json(res, 400, { error: 'requestId 必须为字符串' });
+        return;
+      }
+      requestId = payload.requestId.trim();
+      if (!requestId || requestId.length > 200) {
+        json(res, 400, { error: 'requestId 非法' });
+        return;
+      }
+    }
+    const seenRequests = cleanOpenCountRequests(snapshot.openCountRequests);
+    if (requestId && seenRequests[requestId]) {
+      const seen = seenRequests[requestId];
+      if (seen.id !== id || seen.delta !== delta) {
+        json(res, 409, {
+          error: 'requestId 已被其它增量请求使用',
+          code: 'request_id_reused',
+          requestId,
+        });
+        return;
+      }
+      // 幂等重放：响应丢失后重试直接返回第一次的结果，不重复累加
+      json(res, 200, {
+        ok: true,
+        id: seen.id,
+        openCount: seen.openCount,
+        openCountRevision: seen.openCountRevision,
+        updatedAt: seen.updatedAt,
+        requestId,
+        replayed: true,
+      });
+      return;
+    }
     const index = snapshot.items.findIndex((item) => item.id === id);
     if (index < 0) {
       json(res, 404, { error: 'item not found' });
       return;
     }
     const openCount = clampPlayCount((snapshot.items[index].openCount || 0) + delta);
-    const nextOpenCountRevision = allocateRevision();
+    const nextOpenCountRevision = allocateRevisionOrReply(res);
+    if (nextOpenCountRevision === null) return;
+    const now = Date.now();
+    let nextRequests = seenRequests;
+    if (requestId) {
+      nextRequests = pruneOpenCountRequests(
+        {
+          ...seenRequests,
+          [requestId]: {
+            id,
+            delta,
+            openCount,
+            openCountRevision: nextOpenCountRevision,
+            updatedAt: now,
+          },
+        },
+        now,
+      );
+    }
     const items = snapshot.items.slice();
     items[index] = {
       ...items[index],
       openCount,
       openCountRevision: nextOpenCountRevision,
     };
-    writeSnapshot(items, snapshot.actressAvatars, snapshot.actressMeta);
-    console.log(`[sync] ${new Date().toISOString()} play ${id}=${openCount}`);
+    writeSnapshot(
+      items,
+      snapshot.actressAvatars,
+      snapshot.actressMeta,
+      Number(snapshot?.revision) || 0,
+      Array.isArray(snapshot?.parserRules) ? snapshot.parserRules : [],
+      snapshot?.settings && Array.isArray(snapshot.settings.whitelist) ? snapshot.settings.whitelist : [],
+      nextRequests,
+    );
+    console.log(`[sync] ${new Date().toISOString()} play ${id}=${openCount}${requestId ? ` req=${requestId}` : ''}`);
     json(res, 200, {
       ok: true,
       id,
       openCount,
       openCountRevision: nextOpenCountRevision,
       updatedAt: snapshot.updatedAt,
+      ...(requestId ? { requestId, replayed: false } : {}),
     });
     return;
   }
@@ -1075,7 +1451,14 @@ async function handleRequest(req, res) {
         });
         return;
       }
-      json(res, 200, { ...snapshot, revision: Number(snapshot.revision) || 0, syncedAt: lastSyncedAt, cleanMode });
+      const publicSnapshot = { ...snapshot };
+      delete publicSnapshot.openCountRequests;
+      json(res, 200, {
+        ...publicSnapshot,
+        revision: Number(snapshot.revision) || 0,
+        syncedAt: lastSyncedAt,
+        cleanMode,
+      });
       return;
     }
     if (req.method === 'PUT') {
@@ -1176,7 +1559,8 @@ async function handleRequest(req, res) {
             ? snapshot.settings.whitelist
             : []
           : cleanWhitelist(payload.settings !== undefined ? payload.settings : payload.whitelist);
-      const nextSnapshotRevision = allocateRevision();
+      const nextSnapshotRevision = allocateRevisionOrReply(res);
+      if (nextSnapshotRevision === null) return;
       writeSnapshot(
         items,
         cleanAvatars(payload.actressAvatars),
@@ -1461,28 +1845,36 @@ async function handleRequest(req, res) {
         return;
       }
       const existing = readHighlight(key);
-      const currentRevision = existing ? recordRevision(existing) : 0;
+      const purged = existing ? null : ledgerSection('highlights')[key] || null;
+      const authority = existing || purged;
+      const currentRevision = authority ? recordRevision(authority) : 0;
       if (baseCheck.provided && baseCheck.value !== currentRevision) {
         revisionConflict(res, 'highlight', currentRevision, {
           key,
-          record: existing ? { ...existing, revision: currentRevision } : null,
+          record: authority ? { ...authority, revision: currentRevision } : null,
         });
         return;
       }
       const clientUpdatedAt =
         Number(payload.clientUpdatedAt) > 0 ? Number(payload.clientUpdatedAt) : Date.now();
-      if (!baseCheck.provided && existing && Number(existing.clientUpdatedAt) > clientUpdatedAt) {
-        json(res, 200, { ok: true, skipped: true, ...existing, revision: currentRevision });
+      if (!baseCheck.provided && authority && Number(authority.clientUpdatedAt) > clientUpdatedAt) {
+        json(res, 200, { ok: true, skipped: true, ...authority, revision: currentRevision });
         return;
       }
+      const nextRevision = allocateRevisionOrReply(res);
+      if (nextRevision === null) return;
       const record = {
         key,
         at: Math.round(at * 100) / 100,
         clientUpdatedAt,
         updatedAt: Date.now(),
-        revision: allocateRevision(),
+        revision: nextRevision,
       };
       writeJsonAtomic(highlightFile(key), record);
+      if (purged) {
+        delete ledgerSection('highlights')[key];
+        saveTombstoneLedger();
+      }
       touchSynced();
       json(res, 200, { ok: true, ...record });
       return;
@@ -1557,29 +1949,37 @@ async function handleRequest(req, res) {
         return;
       }
       const existing = readProgress(key);
-      const currentRevision = existing ? recordRevision(existing) : 0;
+      const purged = existing ? null : ledgerSection('progress')[key] || null;
+      const authority = existing || purged;
+      const currentRevision = authority ? recordRevision(authority) : 0;
       if (baseCheck.provided && baseCheck.value !== currentRevision) {
         revisionConflict(res, 'progress', currentRevision, {
           key,
-          record: existing ? { ...existing, revision: currentRevision } : null,
+          record: authority ? { ...authority, revision: currentRevision } : null,
         });
         return;
       }
       const clientUpdatedAt =
         Number(payload.clientUpdatedAt) > 0 ? Number(payload.clientUpdatedAt) : Date.now();
-      if (!baseCheck.provided && existing && Number(existing.clientUpdatedAt) > clientUpdatedAt) {
-        json(res, 200, { ok: true, skipped: true, ...existing, revision: currentRevision });
+      if (!baseCheck.provided && authority && Number(authority.clientUpdatedAt) > clientUpdatedAt) {
+        json(res, 200, { ok: true, skipped: true, ...authority, revision: currentRevision });
         return;
       }
+      const nextRevision = allocateRevisionOrReply(res);
+      if (nextRevision === null) return;
       const record = {
         key,
         position: Math.round(position * 100) / 100,
         duration: Math.round(duration * 100) / 100,
         clientUpdatedAt,
         updatedAt: Date.now(),
-        revision: allocateRevision(),
+        revision: nextRevision,
       };
       writeJsonAtomic(progressFile(key), record);
+      if (purged) {
+        delete ledgerSection('progress')[key];
+        saveTombstoneLedger();
+      }
       touchSynced();
       json(res, 200, { ok: true, ...record });
       return;
@@ -1642,7 +2042,10 @@ async function handleRequest(req, res) {
       const name = typeof payload.name === 'string' ? payload.name.slice(0, 200) : '';
       const text = typeof payload.text === 'string' ? payload.text : '';
       const existing = readSubtitle(key);
-      const currentRevision = existing ? recordRevision(existing) : 0;
+      // 墓碑超过保留期被清理后仍留在账本里：拦截离线旧设备把已删除字幕重新传回来
+      const purged = existing ? null : ledgerSection('subtitles')[key] || null;
+      const authority = existing || purged;
+      const currentRevision = authority ? recordRevision(authority) : 0;
       const baseCheck = parseBaseRevision(payload);
       if (!baseCheck.valid) {
         json(res, 400, { error: 'baseRevision 非法' });
@@ -1651,11 +2054,11 @@ async function handleRequest(req, res) {
       if (baseCheck.provided && baseCheck.value !== currentRevision) {
         revisionConflict(res, 'subtitle', currentRevision, {
           key,
-          record: existing || null,
-          deleted: isSubtitleDeleted(existing),
-          deletedAt: isSubtitleDeleted(existing) ? Number(existing.deletedAt) || 0 : 0,
-          clientUpdatedAt: existing ? subtitleModifiedAt(existing) : 0,
-          updatedAt: Number(existing?.updatedAt) || 0,
+          record: authority || null,
+          deleted: isSubtitleDeleted(authority),
+          deletedAt: isSubtitleDeleted(authority) ? Number(authority.deletedAt) || 0 : 0,
+          clientUpdatedAt: authority ? subtitleModifiedAt(authority) : 0,
+          updatedAt: Number(authority?.updatedAt) || 0,
         });
         return;
       }
@@ -1664,10 +2067,10 @@ async function handleRequest(req, res) {
       const incomingStamp = hasStamp ? Math.trunc(rawStamp) : 0;
 
       if (!baseCheck.provided) {
-        if (isSubtitleDeleted(existing)) {
+        if (isSubtitleDeleted(authority)) {
           // 旧客户端兼容：恢复必须带明确且晚于删除版本的 clientUpdatedAt；
           // 旧设备不带版本或版本更旧的上传一律跳过，不能复活旧字幕。
-          const tombstoneStamp = subtitleModifiedAt(existing);
+          const tombstoneStamp = subtitleModifiedAt(authority);
           if (!hasStamp || incomingStamp <= tombstoneStamp) {
             json(res, 200, {
               ok: true,
@@ -1675,10 +2078,10 @@ async function handleRequest(req, res) {
               key,
               deleted: true,
               clientUpdatedAt: tombstoneStamp,
-              deletedAt: Number(existing.deletedAt) || 0,
+              deletedAt: Number(authority.deletedAt) || 0,
               revision: currentRevision,
-              record: existing,
-              updatedAt: Number(existing.updatedAt) || 0,
+              record: authority,
+              updatedAt: Number(authority.updatedAt) || 0,
             });
             return;
           }
@@ -1687,27 +2090,29 @@ async function handleRequest(req, res) {
         // 客户端带上「这份字幕在本机最后一次改动的时间」。多台设备都点同步时，
         // 用它裁决先后：晚改的赢，避免旧数据把新数据顶掉。
         const legacyStamp = hasStamp ? incomingStamp : Date.now();
-        if (!isSubtitleDeleted(existing) && existing && Number(existing.clientUpdatedAt) > legacyStamp) {
+        if (!isSubtitleDeleted(authority) && authority && Number(authority.clientUpdatedAt) > legacyStamp) {
           json(res, 200, {
             ok: true,
             skipped: true,
             key,
             deleted: false,
-            clientUpdatedAt: Number(existing.clientUpdatedAt) || 0,
+            clientUpdatedAt: Number(authority.clientUpdatedAt) || 0,
             revision: currentRevision,
-            record: existing,
-            updatedAt: existing.updatedAt,
+            record: authority,
+            updatedAt: authority.updatedAt,
           });
           return;
         }
       }
-      const baseExisting = isSubtitleDeleted(existing) ? null : existing;
+      const baseExisting = isSubtitleDeleted(authority) ? null : authority;
       let clientUpdatedAt = hasStamp ? incomingStamp : Date.now();
-      if (baseCheck.provided && existing) {
-        clientUpdatedAt = Math.max(clientUpdatedAt, subtitleModifiedAt(existing) + 1);
+      if (baseCheck.provided && authority) {
+        clientUpdatedAt = Math.max(clientUpdatedAt, subtitleModifiedAt(authority) + 1);
       }
       // text 传空表示「只更新样式，保留服务端已有的正文」
       const mergedText = (text || baseExisting?.text || '').slice(0, 2 * 1024 * 1024);
+      const nextRevision = allocateRevisionOrReply(res);
+      if (nextRevision === null) return;
       const saved = {
         key,
         name: name || baseExisting?.name || '',
@@ -1717,10 +2122,14 @@ async function handleRequest(req, res) {
           ? (baseExisting?.style || {})
           : cleanSubtitleStyle(payload.style),
         clientUpdatedAt,
-        revision: allocateRevision(),
+        revision: nextRevision,
         updatedAt: Date.now(),
       };
       writeSubtitleRecord(key, saved);
+      if (purged) {
+        delete ledgerSection('subtitles')[key];
+        saveTombstoneLedger();
+      }
       console.log(`[subtitle] ${new Date().toISOString()} saved ${key} (${name || '(style only)'})`);
       json(res, 200, {
         ok: true,
@@ -1769,63 +2178,71 @@ async function handleRequest(req, res) {
         return;
       }
       const existing = readSubtitle(key);
-      const existingStamp = subtitleModifiedAt(existing);
-      const currentRevision = existing ? recordRevision(existing) : 0;
+      const purged = existing ? null : ledgerSection('subtitles')[key] || null;
+      const authority = existing || purged;
+      const existingStamp = subtitleModifiedAt(authority);
+      const currentRevision = authority ? recordRevision(authority) : 0;
       if (baseCheck.provided && baseCheck.value !== currentRevision) {
         revisionConflict(res, 'subtitle', currentRevision, {
           key,
-          record: existing || null,
-          deleted: isSubtitleDeleted(existing),
-          deletedAt: isSubtitleDeleted(existing) ? Number(existing.deletedAt) || 0 : 0,
+          record: authority || null,
+          deleted: isSubtitleDeleted(authority),
+          deletedAt: isSubtitleDeleted(authority) ? Number(authority.deletedAt) || 0 : 0,
           clientUpdatedAt: existingStamp,
-          updatedAt: Number(existing?.updatedAt) || 0,
+          updatedAt: Number(authority?.updatedAt) || 0,
         });
         return;
       }
       let stamp = rawStamp > 0 ? Math.trunc(rawStamp) : Date.now();
-      if (baseCheck.provided && existing) stamp = Math.max(stamp, existingStamp + 1);
+      if (baseCheck.provided && authority) stamp = Math.max(stamp, existingStamp + 1);
 
       if (!baseCheck.provided) {
-        if (existing && existingStamp > stamp) {
+        if (authority && existingStamp > stamp) {
           // 存在更新的修改/恢复记录：这次旧删除不生效，返回当前权威状态
           json(res, 200, {
             ok: true,
             skipped: true,
             key,
-            deleted: isSubtitleDeleted(existing),
+            deleted: isSubtitleDeleted(authority),
             clientUpdatedAt: existingStamp,
-            deletedAt: isSubtitleDeleted(existing) ? Number(existing.deletedAt) || 0 : 0,
+            deletedAt: isSubtitleDeleted(authority) ? Number(authority.deletedAt) || 0 : 0,
             revision: currentRevision,
-            record: existing,
-            updatedAt: Number(existing.updatedAt) || 0,
+            record: authority,
+            updatedAt: Number(authority.updatedAt) || 0,
           });
           return;
         }
-        if (isSubtitleDeleted(existing) && existingStamp === stamp) {
+        if (isSubtitleDeleted(authority) && existingStamp === stamp) {
           json(res, 200, {
             ok: true,
             skipped: true,
             key,
             deleted: true,
             clientUpdatedAt: existingStamp,
-            deletedAt: Number(existing.deletedAt) || 0,
+            deletedAt: Number(authority.deletedAt) || 0,
             revision: currentRevision,
-            record: existing,
-            updatedAt: Number(existing.updatedAt) || 0,
+            record: authority,
+            updatedAt: Number(authority.updatedAt) || 0,
           });
           return;
         }
       }
       const now = Date.now();
+      const nextRevision = allocateRevisionOrReply(res);
+      if (nextRevision === null) return;
       const tombstone = {
         key,
         deleted: true,
         deletedAt: now,
         clientUpdatedAt: stamp,
-        revision: allocateRevision(),
+        revision: nextRevision,
         updatedAt: now,
       };
       writeSubtitleRecord(key, tombstone);
+      if (purged) {
+        delete ledgerSection('subtitles')[key];
+        saveTombstoneLedger();
+      }
       console.log(`[subtitle] ${new Date().toISOString()} deleted tombstone ${key} v=${stamp}`);
       json(res, 200, {
         ok: true,
@@ -1890,6 +2307,24 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (pathname === '/api/tombstones/cleanup') {
+    if (!authOk(req)) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method not allowed' });
+      return;
+    }
+    if (cleanMode) {
+      rejectCleanMode(res);
+      return;
+    }
+    const result = runTombstoneGc();
+    json(res, 200, { ok: true, ...result });
+    return;
+  }
+
   if (req.method === 'GET' || req.method === 'HEAD') {
     serveStatic(pathname, res);
     return;
@@ -1924,4 +2359,10 @@ server.listen(PORT, HOST, () => {
   console.log(`[favour-sync] profiles: ${profilesDir}`);
   console.log(`[favour-sync] token: ${token.slice(0, 4)}… (完整令牌见 ${TOKEN_FILE})`);
   console.log(`[favour-sync] items: ${snapshot.items.length}, updated: ${snapshot.updatedAt || 'never'}`);
+  console.log(`[favour-sync] tombstones: ttl=${TOMBSTONE_TTL_DAYS}d ledgerTtl=${TOMBSTONE_LEDGER_TTL_DAYS}d`);
+  if (TOMBSTONE_TTL_MS > 0) {
+    autoRunTombstoneGc();
+    const gcTimer = setInterval(autoRunTombstoneGc, TOMBSTONE_GC_INTERVAL_MS);
+    if (typeof gcTimer.unref === 'function') gcTimer.unref();
+  }
 });

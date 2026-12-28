@@ -33,7 +33,7 @@ async function freePort() {
   });
 }
 
-async function launch(dataDir) {
+async function launch(dataDir, extraEnv = {}) {
   const port = await freePort();
   const child = spawn(process.execPath, [SERVER], {
     env: {
@@ -42,6 +42,7 @@ async function launch(dataDir) {
       HOST: '127.0.0.1',
       FAVOUR_SYNC_DIR: dataDir,
       FAVOUR_TOKEN: TOKEN,
+      ...extraEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -1451,6 +1452,464 @@ test('旧数据迁移：无修订号的旧数据与旧客户端可以平滑升�
     });
     assert.equal(newPut.status, 200);
     assert.ok(newPut.data.revision > 1);
+  } finally {
+    stop(server);
+  }
+});
+
+test('播放次数幂等：同一 requestId 重试不重复累加，快照与重启后仍可重放', async () => {
+  const dataDir = tempDir();
+  let server = await launch(dataDir);
+  try {
+    assert.equal(
+      (await api(server.base, 'PUT', '/api/items', {
+        baseRevision: 0,
+        items: [
+          item('1', 'https://a.example/1'),
+          item('2', 'https://a.example/2'),
+        ],
+      })).status,
+      200,
+    );
+
+    const first = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 1,
+      requestId: 'req-1',
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.data.openCount, 1);
+    assert.equal(first.data.replayed, false);
+    assert.ok(first.data.openCountRevision > 0);
+
+    const replay = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 1,
+      requestId: 'req-1',
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.data.replayed, true);
+    assert.equal(replay.data.openCount, 1);
+    assert.equal(replay.data.openCountRevision, first.data.openCountRevision);
+
+    const reused = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 2,
+      requestId: 'req-1',
+    });
+    assert.equal(reused.status, 409);
+    assert.equal(reused.data.code, 'request_id_reused');
+    const reusedOtherId = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '2',
+      delta: 1,
+      requestId: 'req-1',
+    });
+    assert.equal(reusedOtherId.status, 409);
+    assert.equal(reusedOtherId.data.code, 'request_id_reused');
+    const badRequestId = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 1,
+      requestId: 123,
+    });
+    assert.equal(badRequestId.status, 400);
+
+    // 旧客户端不带 requestId 仍按增量累加，保持兼容
+    const legacy = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 2,
+    });
+    assert.equal(legacy.status, 200);
+    assert.equal(legacy.data.openCount, 3);
+
+    const fetched = await api(server.base, 'GET', '/api/items');
+    assert.equal(fetched.data.items.find((row) => row.id === '1').openCount, 3);
+    assert.equal('openCountRequests' in fetched.data, false, '内部幂等记录不通过 GET 暴露');
+
+    // 完整快照 PUT 也必须保留幂等记录，否则完整同步后的重试会重复累加
+    const putAgain = await api(server.base, 'PUT', '/api/items', {
+      baseRevision: fetched.data.revision,
+      items: [
+        { ...item('1', 'https://a.example/1'), openCount: 0 },
+        { ...item('2', 'https://a.example/2'), openCount: 0 },
+      ],
+    });
+    assert.equal(putAgain.status, 200);
+    const replayAfterPut = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 1,
+      requestId: 'req-1',
+    });
+    assert.equal(replayAfterPut.status, 200);
+    assert.equal(replayAfterPut.data.replayed, true);
+    assert.equal(replayAfterPut.data.openCount, 1);
+    assert.equal(
+      (await api(server.base, 'GET', '/api/items')).data.items.find((row) => row.id === '1').openCount,
+      3,
+    );
+  } finally {
+    stop(server);
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  server = await launch(dataDir);
+  try {
+    // 重启后幂等记录仍在：重试返回原结果；新请求正常累加
+    const replay = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 1,
+      requestId: 'req-1',
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.data.replayed, true);
+    assert.equal(replay.data.openCount, 1);
+    const next = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 2,
+      requestId: 'req-2',
+    });
+    assert.equal(next.status, 200);
+    assert.equal(next.data.openCount, 5);
+    assert.equal(next.data.replayed, false);
+  } finally {
+    stop(server);
+  }
+});
+
+test('修订号可靠性：revision.json 损坏或写盘失败明确报错且不落数据', async () => {
+  // 启动时 revision.json 已损坏：明确拒绝写入，不能从更小的修订号重新开始
+  const brokenDir = tempDir();
+  fs.writeFileSync(path.join(brokenDir, 'revision.json'), '{broken', 'utf8');
+  let server = await launch(brokenDir);
+  try {
+    const health = await api(server.base, 'GET', '/api/health');
+    assert.equal(health.data.revisionBroken, true);
+    assert.equal(health.data.ok, false);
+    const denied = await api(server.base, 'PUT', '/api/items', {
+      baseRevision: 0,
+      items: [item('1', 'https://a.example/1')],
+    });
+    assert.equal(denied.status, 500);
+    assert.equal(denied.data.code, 'revision_persist_failed');
+    assert.equal(fs.existsSync(path.join(brokenDir, 'items.json')), false, '修订号失败时不得写入快照');
+  } finally {
+    stop(server);
+  }
+
+  const dataDir = tempDir();
+  server = await launch(dataDir);
+  try {
+    assert.equal(
+      (await api(server.base, 'PUT', '/api/items', {
+        baseRevision: 0,
+        items: [item('1', 'https://a.example/1')],
+      })).status,
+      200,
+    );
+    const HL_KEY = 'a'.repeat(24);
+    const PG_KEY = 'b'.repeat(24);
+    const SUB_KEY = 'c'.repeat(24);
+    const hl = await api(server.base, 'PUT', `/api/highlights/${HL_KEY}`, {
+      at: 5,
+      clientUpdatedAt: 100,
+      baseRevision: 0,
+    });
+    assert.equal(hl.status, 200);
+    const pg = await api(server.base, 'PUT', `/api/progress/${PG_KEY}`, {
+      position: 5,
+      duration: 100,
+      clientUpdatedAt: 100,
+      baseRevision: 0,
+    });
+    assert.equal(pg.status, 200);
+    const sub = await api(server.base, 'PUT', `/api/subtitles/${SUB_KEY}`, {
+      name: 'a.srt',
+      text: '原文',
+      clientUpdatedAt: 100,
+      baseRevision: 0,
+    });
+    assert.equal(sub.status, 200);
+
+    // 模拟修订号写盘失败：把 revision.json 换成目录，rename 必然失败
+    const revisionPath = path.join(dataDir, 'revision.json');
+    fs.unlinkSync(revisionPath);
+    fs.mkdirSync(revisionPath);
+    const snapshotBefore = await api(server.base, 'GET', '/api/items');
+    const failedCalls = [
+      api(server.base, 'PUT', '/api/items', {
+        baseRevision: snapshotBefore.data.revision,
+        items: [item('1', 'https://a.example/1')],
+      }),
+      api(server.base, 'PATCH', '/api/items/favorite', {
+        id: '1',
+        favorite: true,
+        baseRevision: 0,
+        clientUpdatedAt: 1,
+      }),
+      api(server.base, 'PATCH', '/api/items/open-count', {
+        id: '1',
+        delta: 1,
+        requestId: 'req-fail',
+      }),
+      api(server.base, 'PUT', `/api/highlights/${HL_KEY}`, {
+        at: 9,
+        clientUpdatedAt: 200,
+        baseRevision: hl.data.revision,
+      }),
+      api(server.base, 'PUT', `/api/progress/${PG_KEY}`, {
+        position: 9,
+        duration: 100,
+        clientUpdatedAt: 200,
+        baseRevision: pg.data.revision,
+      }),
+      api(server.base, 'PUT', `/api/subtitles/${SUB_KEY}`, {
+        name: 'a.srt',
+        text: '覆盖',
+        clientUpdatedAt: 200,
+        baseRevision: sub.data.revision,
+      }),
+      api(server.base, 'DELETE', `/api/subtitles/${SUB_KEY}?baseRevision=${sub.data.revision}`),
+    ];
+    for (const result of await Promise.all(failedCalls)) {
+      assert.equal(result.status, 500);
+      assert.equal(result.data.code, 'revision_persist_failed');
+    }
+    // 所有写入都不生效：收藏、最爱、计数、高光、进度、字幕保持原样
+    const afterFail = await api(server.base, 'GET', '/api/items');
+    const itemAfter = afterFail.data.items.find((row) => row.id === '1');
+    assert.equal(itemAfter.favorite, false);
+    assert.equal(itemAfter.openCount, 0);
+    assert.equal((await api(server.base, 'GET', `/api/highlights/${HL_KEY}`)).data.at, 5);
+    assert.equal((await api(server.base, 'GET', `/api/progress/${PG_KEY}`)).data.position, 5);
+    assert.equal((await api(server.base, 'GET', `/api/subtitles/${SUB_KEY}`)).data.text, '原文');
+
+    // 修复磁盘后，同一请求正常写入；失败期间没有登记幂等记录，重试会真正累加
+    fs.rmdirSync(revisionPath);
+    const favRetry = await api(server.base, 'PATCH', '/api/items/favorite', {
+      id: '1',
+      favorite: true,
+      baseRevision: 0,
+      clientUpdatedAt: 1,
+    });
+    assert.equal(favRetry.status, 200);
+    assert.ok(favRetry.data.favoriteRevision > hl.data.revision);
+    const playRetry = await api(server.base, 'PATCH', '/api/items/open-count', {
+      id: '1',
+      delta: 1,
+      requestId: 'req-fail',
+    });
+    assert.equal(playRetry.status, 200);
+    assert.equal(playRetry.data.replayed, false);
+    assert.equal(playRetry.data.openCount, 1);
+    const revisionFile = JSON.parse(fs.readFileSync(revisionPath, 'utf8'));
+    assert.ok(revisionFile.revision >= favRetry.data.favoriteRevision);
+  } finally {
+    stop(server);
+  }
+});
+
+test('删除墓碑生命周期：保留期内保留，过期进账本并拦截旧设备复活', async () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const old = now - 120 * DAY;
+  const dataDir = tempDir();
+  const subOld = 'a'.repeat(24);
+  const subRecent = 'b'.repeat(24);
+  const subNormal = 'c'.repeat(24);
+  const hlOld = 'd'.repeat(24);
+  const hlRecent = 'e'.repeat(24);
+  const pgOld = 'f'.repeat(24);
+  const pgRecent = '1'.repeat(24);
+  const ledgerKeep = '2'.repeat(24);
+  const ledgerExpired = '3'.repeat(24);
+  const profileOld = 'aabbccdd11223344';
+  const profileRecent = 'aabbccdd55667788';
+  fs.mkdirSync(path.join(dataDir, 'subtitles'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'highlights'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'progress'), { recursive: true });
+  const writeRecord = (sub, key, data) =>
+    fs.writeFileSync(path.join(dataDir, sub, `${key}.json`), JSON.stringify(data), 'utf8');
+  writeRecord('subtitles', subOld, {
+    key: subOld, deleted: true, deletedAt: old, clientUpdatedAt: old, updatedAt: old, revision: 10,
+  });
+  writeRecord('subtitles', subRecent, {
+    key: subRecent, deleted: true, deletedAt: now, clientUpdatedAt: now, updatedAt: now, revision: 11,
+  });
+  writeRecord('subtitles', subNormal, {
+    key: subNormal, name: 'n.srt', text: '正常字幕', style: {}, clientUpdatedAt: old, updatedAt: old, revision: 12,
+  });
+  writeRecord('highlights', hlOld, {
+    key: hlOld, at: 0, clientUpdatedAt: old, updatedAt: old, revision: 13,
+  });
+  writeRecord('highlights', hlRecent, {
+    key: hlRecent, at: 0, clientUpdatedAt: now, updatedAt: now, revision: 14,
+  });
+  writeRecord('progress', pgOld, {
+    key: pgOld, position: 0, duration: 100, clientUpdatedAt: old, updatedAt: old, revision: 15,
+  });
+  writeRecord('progress', pgRecent, {
+    key: pgRecent, position: 0, duration: 100, clientUpdatedAt: now, updatedAt: now, revision: 16,
+  });
+  fs.writeFileSync(
+    path.join(dataDir, 'deleted-profiles.json'),
+    JSON.stringify({ [profileOld]: old, [profileRecent]: now }),
+  );
+  fs.writeFileSync(path.join(dataDir, 'revision.json'), JSON.stringify({ revision: 50 }));
+  fs.writeFileSync(
+    path.join(dataDir, 'tombstone-ledger.json'),
+    JSON.stringify({
+      subtitles: {
+        [ledgerKeep]: {
+          key: ledgerKeep, deleted: true, deletedAt: old - DAY, clientUpdatedAt: old - DAY,
+          revision: 20, updatedAt: old - DAY, purgedAt: now - 10 * DAY,
+        },
+        [ledgerExpired]: {
+          key: ledgerExpired, deleted: true, deletedAt: old, clientUpdatedAt: old,
+          revision: 21, updatedAt: old, purgedAt: now - 200 * DAY,
+        },
+      },
+      highlights: {
+        [ledgerKeep]: {
+          key: ledgerKeep, deleted: true, deletedAt: old - DAY, clientUpdatedAt: old - DAY,
+          revision: 20, updatedAt: old - DAY, purgedAt: now - 10 * DAY,
+        },
+      },
+      progress: {},
+    }),
+  );
+
+  const server = await launch(dataDir);
+  try {
+    // 启动清理：过期墓碑文件移除并进入账本；保留期内墓碑与正常记录不动；过期账本条目被遗忘
+    assert.equal(fs.existsSync(path.join(dataDir, 'subtitles', `${subOld}.json`)), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'subtitles', `${subRecent}.json`)), true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'subtitles', `${subNormal}.json`)), true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'highlights', `${hlOld}.json`)), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'highlights', `${hlRecent}.json`)), true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'progress', `${pgOld}.json`)), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'progress', `${pgRecent}.json`)), true);
+    const deletedProfiles = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'deleted-profiles.json'), 'utf8'),
+    );
+    assert.equal(deletedProfiles[profileOld], undefined);
+    assert.equal(deletedProfiles[profileRecent], now);
+    const ledger = JSON.parse(fs.readFileSync(path.join(dataDir, 'tombstone-ledger.json'), 'utf8'));
+    assert.ok(ledger.subtitles[subOld], '过期字幕墓碑应进入账本');
+    assert.ok(ledger.subtitles[ledgerKeep], '未过期账本条目应保留');
+    assert.equal(ledger.subtitles[ledgerExpired], undefined, '过期账本条目应被清理');
+    assert.ok(ledger.highlights[hlOld]);
+    assert.ok(ledger.progress[pgOld]);
+
+    const list = await api(server.base, 'GET', '/api/subtitles');
+    const keys = list.data.subtitles.map((row) => row.key);
+    assert.ok(keys.includes(subRecent));
+    assert.ok(keys.includes(subNormal));
+    assert.equal(keys.includes(subOld), false, '过期墓碑不再出现在列表');
+    assert.equal((await api(server.base, 'GET', `/api/subtitles/${subOld}`)).status, 404);
+
+    // 手动清理接口可再次执行且幂等；新写入的过期墓碑能被它当场清理
+    const manual = await api(server.base, 'POST', '/api/tombstones/cleanup', {});
+    assert.equal(manual.status, 200);
+    assert.equal(manual.data.removed.subtitles, 0);
+    const manualKey = '4'.repeat(24);
+    writeRecord('subtitles', manualKey, {
+      key: manualKey, deleted: true, deletedAt: old, clientUpdatedAt: old, updatedAt: old, revision: 30,
+    });
+    const manual2 = await api(server.base, 'POST', '/api/tombstones/cleanup', {});
+    assert.equal(manual2.status, 200);
+    assert.equal(manual2.data.removed.subtitles, 1);
+    assert.equal(fs.existsSync(path.join(dataDir, 'subtitles', `${manualKey}.json`)), false);
+
+    // 旧设备重新上线：
+    // 1) 旧协议字幕上传（无 baseRevision、旧时间戳）被跳过，不复活
+    const oldSubUpload = await api(server.base, 'PUT', `/api/subtitles/${subOld}`, {
+      name: 'old.srt',
+      text: '旧设备字幕',
+      clientUpdatedAt: old,
+    });
+    assert.equal(oldSubUpload.status, 200);
+    assert.equal(oldSubUpload.data.skipped, true);
+    assert.equal(oldSubUpload.data.deleted, true);
+    assert.equal(oldSubUpload.data.revision, 10);
+    assert.equal((await api(server.base, 'GET', `/api/subtitles/${subOld}`)).status, 404);
+    // 2) 新协议旧修订号上传返回 409 + 墓碑账本记录，客户端可据此清理本地
+    const staleSubUpload = await api(server.base, 'PUT', `/api/subtitles/${subOld}`, {
+      name: 'stale.srt',
+      text: '旧修订号字幕',
+      clientUpdatedAt: now,
+      baseRevision: 0,
+    });
+    assert.equal(staleSubUpload.status, 409);
+    assert.equal(staleSubUpload.data.code, 'revision_conflict');
+    assert.equal(staleSubUpload.data.record.deleted, true);
+    assert.equal(staleSubUpload.data.revision, 10);
+    // 3) 明确携带匹配账本修订号的新版本上传可恢复，并移除账本拦截
+    const restoreSub = await api(server.base, 'PUT', `/api/subtitles/${subOld}`, {
+      name: 'new.srt',
+      text: '重新上传恢复',
+      clientUpdatedAt: now + 1000,
+      baseRevision: 10,
+    });
+    assert.equal(restoreSub.status, 200);
+    assert.equal(restoreSub.data.deleted, false);
+    const ledgerAfterRestore = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'tombstone-ledger.json'), 'utf8'),
+    );
+    assert.equal(ledgerAfterRestore.subtitles[subOld], undefined);
+    assert.equal((await api(server.base, 'GET', `/api/subtitles/${subOld}`)).data.text, '重新上传恢复');
+
+    // 高光旧设备：旧时间戳被跳过；旧修订号 409；匹配账本修订号可恢复
+    const oldHl = await api(server.base, 'PUT', `/api/highlights/${ledgerKeep}`, {
+      at: 12,
+      clientUpdatedAt: old - 2 * DAY,
+    });
+    assert.equal(oldHl.status, 200);
+    assert.equal(oldHl.data.skipped, true);
+    assert.equal(oldHl.data.at, 0);
+    assert.equal(oldHl.data.revision, 20);
+    const staleHl = await api(server.base, 'PUT', `/api/highlights/${hlOld}`, {
+      at: 12,
+      clientUpdatedAt: now,
+      baseRevision: 0,
+    });
+    assert.equal(staleHl.status, 409);
+    assert.equal(staleHl.data.record.at, 0);
+    assert.equal(staleHl.data.revision, 13);
+    const restoreHl = await api(server.base, 'PUT', `/api/highlights/${hlOld}`, {
+      at: 7,
+      clientUpdatedAt: now + 1000,
+      baseRevision: 13,
+    });
+    assert.equal(restoreHl.status, 200);
+    assert.equal(restoreHl.data.at, 7);
+
+    // 进度旧设备：旧修订号 409 返回 position=0 墓碑；匹配账本修订号可恢复
+    const stalePg = await api(server.base, 'PUT', `/api/progress/${pgOld}`, {
+      position: 50,
+      duration: 100,
+      clientUpdatedAt: now,
+      baseRevision: 0,
+    });
+    assert.equal(stalePg.status, 409);
+    assert.equal(stalePg.data.record.position, 0);
+    assert.equal(stalePg.data.revision, 15);
+    const restorePg = await api(server.base, 'PUT', `/api/progress/${pgOld}`, {
+      position: 8,
+      duration: 100,
+      clientUpdatedAt: now + 1000,
+      baseRevision: 15,
+    });
+    assert.equal(restorePg.status, 200);
+    assert.equal(restorePg.data.position, 8);
+
+    // 账本过期被遗忘后的 key：旧设备上传按全新内容接受
+    const forgottenUpload = await api(server.base, 'PUT', `/api/subtitles/${ledgerExpired}`, {
+      name: 'forgotten.srt',
+      text: '很久以前删除的 key',
+      clientUpdatedAt: old,
+      baseRevision: 0,
+    });
+    assert.equal(forgottenUpload.status, 200);
+    assert.equal(forgottenUpload.data.deleted, false);
   } finally {
     stop(server);
   }

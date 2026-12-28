@@ -48,6 +48,8 @@ node server.mjs
 | `HOST` | `127.0.0.1` | 监听地址；`0.0.0.0` 允许局域网设备访问 |
 | `FAVOUR_SYNC_DIR` | `./data` | 数据目录 |
 | `FAVOUR_TOKEN` | 读 `data/token.txt` | 覆盖访问令牌，优先于令牌文件 |
+| `FAVOUR_TOMBSTONE_TTL_DAYS` | `90` | 活动删除墓碑保留天数，过期后清理并转入墓碑账本；`0` 表示关闭自动清理 |
+| `FAVOUR_TOMBSTONE_LEDGER_TTL_DAYS` | `180` | 过期墓碑在账本中继续拦截旧设备的保留天数；`0` 表示账本永久保留 |
 
 ### Windows 常驻
 
@@ -103,6 +105,20 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 - 所有 `revision` 都来自同一个服务器单调递增计数器，与设备系统时间无关；客户端使用已知修订号做乐观并发，避免时钟偏差把旧数据误判为新数据。
 - 旧客户端不携带 `baseRevision` 时仍兼容原有 `clientUpdatedAt` 时间戳逻辑；新客户端逐步切换到修订号协议。冲突响应统一包含 `code: "revision_conflict"`、`conflict: true`、`datatype`、`revision`。
 - 快照写入响应返回新 `revision`：`{ ok: true, count, revision, updatedAt }`。
+- **写盘可靠性**：每次分配修订号都先原子写入 `data/revision.json` 再写业务数据；写盘失败时不会只改内存继续，接口明确返回 `500 { code: "revision_persist_failed", error: "修订号写盘失败，已拒绝本次写入" }`，业务数据（快照/最爱/计数/字幕/高光/进度）保持原样。启动时若 `revision.json` 已存在但损坏或不可读，服务标记 `revisionBroken`（`/api/health` 可查），所有写接口同样返回该错误，避免修订号静默回退；修复或删除损坏文件（依赖快照 `revision` 兜底）后重启即可恢复。
+
+### 删除墓碑生命周期
+
+字幕删除墓碑、高光 `at=0` 墓碑、进度 `position=0` 墓碑与设备删除墓碑遵循同一生命周期：
+
+1. **保留期（默认 90 天）**：墓碑完整保存在各自数据文件里，列表接口返回墓碑摘要、单条读取返回墓碑或 404；旧设备的旧版本/旧修订号上传会被跳过或返回 409 + 墓碑记录，不会复活已删除内容，正常设备拉取后清理本地并记录删除版本。
+2. **清理条件**：墓碑的版本时间（取 `deletedAt` / `updatedAt` / `clientUpdatedAt` 中最大值）距今达到 `FAVOUR_TOMBSTONE_TTL_DAYS`，且在非干净模式下清理：移除原墓碑文件、写入紧凑账本 `data/tombstone-ledger.json`（仅保留 key、删除版本、修订号、清理时间，不含正文），并从列表/单条读取中消失（404）。正常记录与未过期墓碑不受影响；干净模式下跳过清理。服务启动时和每 6 小时自动执行，也可人工调用 `POST /api/tombstones/cleanup`（Bearer 鉴权，干净模式拒绝）触发，返回各类型清理数量。
+3. **账本拦截（默认再保留 180 天）**：清理后的 key 仍存在于账本中，旧设备重新上线时：
+   - 旧协议上传（不带 `baseRevision`、`clientUpdatedAt` 不晚于删除版本）返回 `200 { skipped: true, deleted: true, revision, clientUpdatedAt }`，内容不复活；
+   - 新协议带旧 `baseRevision` 上传返回 `409 revision_conflict`，`record` 为账本里的删除记录，客户端据此清理本地；
+   - 只有明确携带匹配账本 `revision` 的新版本上传（或旧协议带严格晚于删除版本的 `clientUpdatedAt`）才允许恢复，并移除账本拦截。
+   - 账本条目超过 `FAVOUR_TOMBSTONE_LEDGER_TTL_DAYS` 后在下次清理时被遗忘，此后同 key 上传按全新内容接受（设备离线超过「保留期 + 账本期」后需要一次完整同步/重新共享）。
+4. **设备删除墓碑**：超过保留期后从 `deleted-profiles.json` 移除并遗忘，旧设备重新上线会被当作全新设备重新注册（不再返回 410）；如仍需阻止，请在保留期内恢复或清理前备份数据目录。
 
 ### `GET /api/items`
 
@@ -143,10 +159,12 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 同样需要鉴权。点播放时推增量，避免两台设备同时点击互相覆盖：
 
 ```json
-{ "id": "<条目 id>", "delta": 1 }
+{ "id": "<条目 id>", "delta": 1, "requestId": "<客户端生成的唯一请求 ID>" }
 ```
 
-`delta` 必须是 1–100 的整数，服务端做 `openCount += delta`（上限 100 万）并分配新的 `openCountRevision`，返回 `{ "ok": true, "id": ..., "openCount": ..., "openCountRevision": ..., "updatedAt": ... }`。条目不存在返回 404，干净模式下写入返回 403。
+- `delta` 必须是 1–100 的整数，服务端做 `openCount += delta`（上限 100 万）并分配新的 `openCountRevision`，返回 `{ "ok": true, "id": ..., "openCount": ..., "openCountRevision": ..., "updatedAt": ..., "requestId": ..., "replayed": false }`。条目不存在返回 404，干净模式下写入返回 403。
+- **幂等去重**：`requestId` 由客户端在点播放入队时生成并持久化，失败或响应丢失后重试沿用同一个 ID。同一 `requestId` 重试返回第一次的结果（`replayed: true`，`openCount`/`openCountRevision` 不变），不会重复累加；同一个 `requestId` 被用于不同 `id`/`delta` 时返回 `409 { code: "request_id_reused" }`。幂等记录随快照原子写入 `items.json` 的 `openCountRequests`（保留 30 天、最多 2000 条，不通过 GET 暴露），重启或完整快照 PUT 后仍可重放。
+- 旧客户端不传 `requestId` 时仍按普通增量累加（无法去重，保持兼容）。
 
 **重要**：播放次数由这个接口独占写入。`PUT /api/items` 的全量推送会保留服务端已有的 `openCount`，所以扩展推整份快照不会抹掉手机端刚累加的次数；新条目可以带初始 `openCount`。
 
@@ -368,6 +386,7 @@ tests/server.test.mjs 服务端协议/安全/迁移兼容测试
 tools/gen-icons.mjs 生成应用图标
 tools/verify-legacy-data.mjs 旧数据目录迁移校验脚本
 data/               运行时数据（已忽略，不提交）
+  tombstone-ledger.json 过期删除墓碑的紧凑账本（运行时生成）
 ```
 
 ## 说明
