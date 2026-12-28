@@ -411,14 +411,8 @@ function renderEmpty() {
         : ICON.bookmark;
   els.empty.append(icon);
 
-  // 本地隐藏收藏：给个中性提示说明怎么恢复，不泄露任何内容。
-  if (state.hidden) {
-    els.empty.append(
-      el('h2', null, '收藏已隐藏'),
-      el('p', null, '点页脚的眼睛图标即可恢复显示。'),
-    );
-    return;
-  }
+  // 本地隐藏收藏：不展示任何提示文字，也不泄露内容。
+  if (state.hidden) return;
 
   if (state.view === 'actresses') {
     els.empty.append(
