@@ -16,6 +16,51 @@
     const x = d instanceof Date ? d : new Date();
     return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0");
   }
+  const EXAM_PLAN_DATE = "2027-03-15";
+  function parseDateStr(s) {
+    const p = String(s || "").split("-").map(Number);
+    return new Date(p[0] || 1970, (p[1] || 1) - 1, p[2] || 1);
+  }
+  function dayDiff(a, b) { return Math.round((b.getTime() - a.getTime()) / 86400000); }
+  function examWindowInfo() {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const exam = parseDateStr(EXAM_PLAN_DATE);
+    const baseEnd = parseDateStr("2026-12-31");
+    const coreEnd = parseDateStr("2027-02-28");
+    const daysLeft = Math.max(0, dayDiff(today, exam));
+    const phases = {
+      base: { key: "base", title: "打基础 + 跟热点", period: "现在 — 2026 年底", order: 0 },
+      core: { key: "core", title: "核心收口", period: "2027 年 1 月 — 2 月", order: 1 },
+      review: { key: "review", title: "复盘与保温", period: "2027 年 2 月底 — 考前", order: 2 },
+      after: { key: "after", title: "规划笔试日已过", period: "请按新考试安排调整基准日", order: 3 }
+    };
+    let phase, hint = "";
+    if (today > exam) {
+      phase = phases.after;
+      hint = "规划基准日已过，可按实际考试安排调整规划基准。";
+    } else if (today <= baseEnd) {
+      phase = phases.base;
+      hint = "距离进入「核心收口期」还有 " + Math.max(1, dayDiff(today, parseDateStr("2027-01-01"))) + " 天。";
+    } else if (today <= coreEnd) {
+      phase = phases.core;
+      hint = "距离进入「复盘保温期」还有 " + Math.max(1, dayDiff(today, parseDateStr("2027-03-01"))) + " 天，重点攻克 2027 年 1—2 月新发布文件。";
+    } else {
+      phase = phases.review;
+      hint = "已经进入考前冲刺，不再铺开新内容，反复回顾易混表述与核心专题。";
+    }
+    const start = parseDateStr("2026-03-01");
+    const span = Math.max(1, dayDiff(start, exam));
+    const pct = Math.max(0, Math.min(100, dayDiff(start, today) * 100 / span));
+    return { today, exam, phase, phases, hint, daysLeft, pct };
+  }
+  function newsWindowOf(n) {
+    const d = String(n.date || "");
+    if (d >= "2026-07-01" && d <= "2027-02-28") return { key: "core", label: "精通窗口" };
+    if (d >= "2026-03-01" && d < "2026-07-01") return { key: "base", label: "熟悉窗口" };
+    if (d > "2027-02-28") return { key: "sprint", label: "冲刺窗口" };
+    return { key: "long", label: "参考" };
+  }
   const CAT_COLORS = {
     "gj-zz": "#2563eb", "gj-fl": "#dc2626", "gj-gd": "#059669", "gj-mz": "#7c3aed",
     "gj-rw": "#d97706", "gj-kj": "#0891b2", "gj-ll": "#be185d", "gj-gw": "#64748b",
@@ -569,6 +614,14 @@
       '<div class="mp-track daily-track"><span class="mp-ok" style="width:' + pct + '%"></span></div>' +
       '<div class="small muted daily-pct">完成率 ' + pct + '%</div>' +
       '</div></div></div>' +
+      (() => {
+        const w = examWindowInfo();
+        return '<div class="card daily-exam-strip"><div class="row">' +
+          '<span class="pill acc">时政窗口</span>' +
+          '<b>' + (w.daysLeft > 0 ? '距 2027-03-15 规划笔试还有 ' + w.daysLeft + ' 天' : '已到 2027-03-15 规划笔试日') + '</b>' +
+          '<span class="small muted">当前阶段：' + esc(w.phase.title) + ' · ' + esc(w.hint) + '</span>' +
+          '<span style="margin-left:auto"></span><button class="btn btn-sm" id="daily-to-news">去时政速记 →</button></div></div>';
+      })() +
       sectionsHtml +
       '<div class="card daily-foot"><div class="small muted">学习建议：先清「优先复习」，再学「今日新学」，最后快速回忆「已掌握抽查」。在考点页标记「已掌握 / 需复习」后，第二天的清单会自动调整。</div></div>';
   }
@@ -918,7 +971,9 @@
   /* ---------- 2027 预测 ---------- */
   function viewForecast(count) {
     const items = D.forecast.items.filter(f => f.board === BOARD);
+    const w = examWindowInfo();
     const basis = '<div class="card"><h2>2027 年命题预测 · ' + esc(BOARDS[BOARD].short) + '（' + count + ' 个方向）</h2>' +
+      '<div class="small muted" style="margin-bottom:6px">规划基准：2027 年 3 月中旬笔试（按 ' + EXAM_PLAN_DATE + ' 计），距笔试还有 ' + w.daysLeft + ' 天；时政精通窗口为 2026 年 7 月—2027 年 2 月。</div>' +
       '<div class="small muted" style="margin-bottom:6px">预测基于已核实的会议文件、新法施行时间与三年真题结构，不是押题；「高」代表有明确文件依据且命题窗口确定。</div>' +
       '<ul style="margin:6px 0 0;padding-left:20px" class="small muted">' + D.forecast.basis.map(b => '<li>' + esc(b) + '</li>').join("") + '</ul></div>';
     return basis + items.map(f => {
@@ -938,18 +993,66 @@
   }
 
   /* ---------- 时政速记 ---------- */
+  function examPlanPanel() {
+    const w = examWindowInfo();
+    const phases = [
+      { key: "base", period: "现在 — 2026 年底", title: "打基础 + 跟热点", items: ["系统梳理二十大、二十届三中全会、「十五五」规划等长效主题", "持续追踪 2026 年广东时政，特别是省委全会、高质量发展大会等"] },
+      { key: "core", period: "2027 年 1 月 — 2 月", title: "核心收口（最关键）", items: ["重点攻克 2027 年广东省政府工作报告、2027 年高质量发展大会、2026 年 12 月省委全会", "把「百千万工程」「大湾区」「制造业当家」最新年度表述整理成专题"] },
+      { key: "review", period: "2027 年 2 月底 — 考前", title: "复盘与保温", items: ["不再铺开新内容，反复过易混表述对比表和核心时政专题", "每天少量回顾，保持记忆热度"] }
+    ];
+    const counts = {};
+    D.news.forEach(n => { const k = newsWindowOf(n).key; counts[k] = (counts[k] || 0) + 1; });
+    const orderOf = { base: 0, core: 1, review: 2 };
+    const curOrder = orderOf[w.phase.key];
+    const phasesHtml = phases.map(ph => {
+      const cls = ph.key === w.phase.key ? " active" : (curOrder !== undefined && curOrder > orderOf[ph.key] ? " done" : "");
+      return '<div class="ex-phase' + cls + '"><div class="ep-head">' +
+        (ph.key === w.phase.key ? '<span class="ep-badge">当前阶段</span>' : '') +
+        '<span class="ep-period">' + esc(ph.period) + '</span></div>' +
+        '<div class="ep-title">' + esc(ph.title) + '</div>' +
+        '<ul>' + ph.items.map(x => '<li>' + esc(x) + '</li>').join("") + '</ul></div>';
+    }).join("");
+    return '<div class="card exam-panel">' +
+      '<div class="exam-head"><div><div class="exam-kicker">2027 备考规划</div><h2>时政复习窗口</h2>' +
+      '<div class="small muted">以 2027 年 3 月中旬笔试为规划基准，向前回溯 12 个月划定核心考察区间。</div></div>' +
+      '<div class="exam-count"><b>' + w.daysLeft + '</b><span>天后规划笔试<br><em>' + EXAM_PLAN_DATE + ' 基准</em></span></div></div>' +
+      '<div class="exam-now"><span class="pill acc">当前阶段</span><b>' + esc(w.phase.title) + '</b><span class="small muted">' + esc(w.hint) + '</span></div>' +
+      '<div class="exam-timeline">' +
+      '<div class="small muted" style="margin-bottom:6px">核心出题区间：2026 年 3 月 — 2027 年 2 月（笔试前 12 个月）</div>' +
+      '<div class="et-bar">' +
+      '<div class="et-seg base" style="flex:122"><span>熟悉区 2026.03—06</span></div>' +
+      '<div class="et-seg core" style="flex:243"><span>精通区 2026.07—2027.02</span></div>' +
+      '<div class="et-seg sprint" style="flex:14"><span>考前</span></div>' +
+      '<div class="et-marker" style="left:' + w.pct.toFixed(1) + '%"><i></i><em>今天</em></div>' +
+      '</div>' +
+      '<div class="et-scale"><span>2026.03</span><span>2026.07</span><span>2027.01</span><span>2027.03 笔试</span></div>' +
+      '</div>' +
+      '<div class="exam-windows">' +
+      '<div class="ew ew-core"><div class="ew-t"><b>必须精通 · 2026.07 — 2027.02</b><span>考前 6—8 个月</span></div>' +
+      '<div class="small">命题最密集的黄金窗口，需要精确掌握核心表述、政策定位和关键数据：2026 年 12 月省委十三届十次全会「六个加力」、2027 年广东省政府工作报告、2027 年广东省高质量发展大会、「百千万工程」「五年显著变化」、粤港澳大湾区重大平台。</div></div>' +
+      '<div class="ew ew-base"><div class="ew-t"><b>需要熟悉 · 2026.03 — 2026.06</b><span>考前 7—12 个月</span></div>' +
+      '<div class="small">构成时政基础盘，确保没有知识盲区即可：2026 年全国两会（政府工作报告）核心精神、2026 年上半年广东省内重要会议和政策发布，不必像核心区那样字斟句酌。</div></div>' +
+      '</div>' +
+      '<div class="exam-long"><b>贯穿全年的政治底色：</b>党的二十大及二十届历次全会精神（重点二十届三中全会全面深化改革部署）、「十五五」规划建议和纲要、新质生产力、高质量发展、中国式现代化等长效主题，不会因具体月份而淡化。</div>' +
+      '<div class="exam-phases">' + phasesHtml + '</div>' +
+      '<div class="small muted exam-foot">当前时政库：精通窗口 ' + (counts.core || 0) + ' 条 · 熟悉窗口 ' + (counts.base || 0) + ' 条。2027 年 1—2 月省两会、高质量发展大会等发布后，及时录入「每日时政」并重点整理。</div>' +
+      '</div>';
+  }
   function viewNews() {
     const list = D.news.filter(n => newsScope === "all" || n.scope === newsScope);
-    const card = (n, isToday) =>
-      '<div class="news-item ' + (isToday ? "today" : "") + ' ' + (S.newsRead[n.id] ? "read" : "") + '">' +
-      '<div class="news-head"><span class="date">' + n.date + '</span><span class="pill ' + (n.scope === "广东" ? "acc" : "") + '">' + n.scope + '</span>' +
-      '<span class="pill">' + esc(n.title) + '</span>' + (S.newsRead[n.id] ? '<span class="pill ok">已读</span>' : '') + '</div>' +
-      '<ul>' + n.points.map(p => '<li>' + esc(p) + '</li>').join("") + '</ul>' +
-      '<div class="news-trick"><b>命题陷阱 / 记忆点：</b>' + esc(n.trick) + '</div>' +
-      '<div class="row" style="margin-top:10px">' +
-      '<button class="btn btn-sm ' + (S.newsRead[n.id] ? "" : "btn-primary") + '" data-read="' + n.id + '">' + (S.newsRead[n.id] ? "取消已读" : "标记已读") + '</button>' +
-      '<a class="small" href="' + esc(n.url) + '" target="_blank" rel="noopener">来源：' + esc(n.source) + '</a></div></div>';
-    return '<div class="card"><h2>公基 · 时政速记</h2><div class="row">' +
+    const card = (n, isToday) => {
+      const wn = newsWindowOf(n);
+      return '<div class="news-item ' + (isToday ? "today" : "") + ' ' + (S.newsRead[n.id] ? "read" : "") + '">' +
+        '<div class="news-head"><span class="date">' + n.date + '</span><span class="pill ' + (n.scope === "广东" ? "acc" : "") + '">' + n.scope + '</span>' +
+        '<span class="pill win-' + wn.key + '">' + esc(wn.label) + '</span>' +
+        '<span class="pill">' + esc(n.title) + '</span>' + (S.newsRead[n.id] ? '<span class="pill ok">已读</span>' : '') + '</div>' +
+        '<ul>' + n.points.map(p => '<li>' + esc(p) + '</li>').join("") + '</ul>' +
+        '<div class="news-trick"><b>命题陷阱 / 记忆点：</b>' + esc(n.trick) + '</div>' +
+        '<div class="row" style="margin-top:10px">' +
+        '<button class="btn btn-sm ' + (S.newsRead[n.id] ? "" : "btn-primary") + '" data-read="' + n.id + '">' + (S.newsRead[n.id] ? "取消已读" : "标记已读") + '</button>' +
+        '<a class="small" href="' + esc(n.url) + '" target="_blank" rel="noopener">来源：' + esc(n.source) + '</a></div></div>';
+    };
+    return examPlanPanel() + '<div class="card"><h2>公基 · 时政速记</h2><div class="row">' +
       '<span class="small muted">按日期归档，重点标注设错规律；点来源可联网核对原文。</span><span style="margin-left:auto"></span>' +
       '<select id="news-scope"><option value="all">全部（' + D.news.length + '）</option><option value="广东"' + (newsScope === "广东" ? " selected" : "") + '>仅广东</option><option value="中央"' + (newsScope === "中央" ? " selected" : "") + '>仅中央</option></select></div></div>' +
       '<h3 style="margin:0 0 8px">最新 3 条</h3>' + list.slice(0, 3).map(n => card(n, true)).join("") +
@@ -994,6 +1097,8 @@
       if (retry) retry.onclick = () => { dailyError = ""; dailyPlan = null; render(); loadDailyPlan(); };
       const toMind = document.getElementById("daily-to-mind");
       if (toMind) toMind.onclick = () => { VIEW = "mind"; render(); window.scrollTo(0, 0); };
+      const toNews = document.getElementById("daily-to-news");
+      if (toNews) toNews.onclick = () => { BOARD = "gj"; VIEW = "news"; render(); window.scrollTo(0, 0); };
       if (progressReady && !dailyLoading && !dailyError && (!dailyPlan || dailyPlan.date !== dateKey())) loadDailyPlan();
     }
     if (VIEW === "mind") {
