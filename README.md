@@ -369,6 +369,9 @@ powershell -NoProfile -File services\exam-review\start.ps1
 
 零依赖的收藏数据同步服务，协议与字段见 [`services/favour-sync/SYNC_PROTOCOL.md`](./services/favour-sync/SYNC_PROTOCOL.md) 与 [`services/favour-sync/README.md`](./services/favour-sync/README.md)。默认端口 8789，数据目录由 `FAVOUR_SYNC_DIR` 指定（本平台默认 `data/favour-sync`）。
 
+> **源码唯一权威**：`services/favour-sync` 是 Favour Sync 服务端的唯一维护源；原独立仓库 `https://github.com/ZikiP/favour-sync` 已归档只读，不再接受修改、不做自动镜像或独立发布。
+> 旧版独立服务数据迁移、修订号转换、校验与回滚流程见 [`services/favour-sync/MIGRATION.md`](./services/favour-sync/MIGRATION.md)。
+
 ### services/zeno-sync
 
 从 Zeno 的多端同步模块抽出的独立同步服务，只保留同步相关端点，不包含阅读器静态资源、抓取代理与渲染：

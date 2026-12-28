@@ -3,7 +3,10 @@
 > 本目录是 allinone-sync 平台下的独立 sync 服务项目，默认由平台统一拉起（端口 8789，数据目录 `data/favour-sync`）。
 > 也可以单独运行 `start.ps1` / `node server.mjs`；原独立部署脚本 `deploy.ps1` 已由平台根目录的部署脚本取代。
 >
-> 各类数据的权威来源、读写职责、合并方、冲突策略、删除传播与离线补传规则见 [SYNC_PROTOCOL.md](SYNC_PROTOCOL.md)。
+> **服务端源码唯一权威**：Favour Sync 服务端只在本目录（`allinone-sync/services/favour-sync`）维护。原独立仓库 `https://github.com/ZikiP/favour-sync` 已归档只读，不再接受修改、不做自动镜像或独立发布；任何服务端改动都改这里。
+>
+> 各类数据的权威来源、读写职责、合并方、冲突策略、删除传播与离线补传规则见 [SYNC_PROTOCOL.md](SYNC_PROTOCOL.md)；
+> 旧版独立服务数据迁移、修订号转换和回滚步骤见 [MIGRATION.md](MIGRATION.md)。
 
 一个零依赖的轻量同步服务：接收浏览器扩展推送的收藏快照，供移动端 App 或浏览器直接读取。
 
@@ -13,11 +16,11 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 快照接口 | `PUT /api/items` 写入整份快照（含收藏、`parserRules` 站点解析规则、`settings.whitelist` 收藏范围规则），`GET /api/items` 读取，`PATCH /api/items/favorite` 只改单条喜爱状态，`PATCH /api/items/open-count` 增量累加播放次数，Bearer 鉴权。旧客户端不传规则字段时保留服务端已有规则 |
+| 快照接口 | `PUT /api/items` 写入整份快照（含收藏、`parserRules` 站点解析规则、`settings.whitelist` 收藏范围规则），携带 `baseRevision` 乐观并发、冲突返回 409；`GET /api/items` 读取，`PATCH /api/items/favorite` 只改单条喜爱状态（带 `baseRevision`），`PATCH /api/items/open-count` 增量累加播放次数并分配 `openCountRevision`，Bearer 鉴权。旧客户端不传规则字段时保留服务端已有规则 |
 | 设备偏好 | `PUT/GET/DELETE/PATCH /api/profiles/:deviceId` 按设备保存播放偏好等设置，`GET /api/profiles` 列出全部；App 卸载重装后按 Android ID 自动恢复 |
-| 高光时刻 | `PUT/GET /api/highlights/:key` 按作品存一条高光时间点，`GET /api/highlights` 列出全部；`at=0` 是删除标记，`clientUpdatedAt` 大的赢 |
-| 续播进度 | `PUT/GET /api/progress/:key` 按作品保存续播位置，`GET /api/progress` 列出全部；`position=0` 是清除标记 |
-| 共享字幕 | `PUT/GET/DELETE /api/subtitles/:key` 按作品保存字幕正文与样式，`GET /api/subtitles` 列出摘要 |
+| 高光时刻 | `PUT/GET /api/highlights/:key` 按作品存一条高光时间点（记录带 `revision`，写入带 `baseRevision`，冲突 409），`GET /api/highlights` 列出全部；`at=0` 是删除标记 |
+| 续播进度 | `PUT/GET /api/progress/:key` 按作品保存续播位置（记录带 `revision`，写入带 `baseRevision`，冲突 409），`GET /api/progress` 列出全部；`position=0` 是清除标记 |
+| 共享字幕 | `PUT/GET/DELETE /api/subtitles/:key` 按作品保存字幕正文与样式（记录/墓碑带 `revision`，写入/删除带 `baseRevision`，冲突 409），`GET /api/subtitles` 列出摘要 |
 | 干净模式 | `PUT/GET /api/privacy` 控制全局干净模式；开启后所有用户数据写入统一返回 403，已有数据完整保留，关闭后恢复 |
 | 设备管理页 | `devices.html`：设备列表、设置摘要、重命名、删除、把配置复制到另一台设备，以及修改数据存放目录 |
 | 静态站点 | 内置一个只读的浏览端（`public/`），同一进程托管 |
@@ -125,12 +128,13 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 需要鉴权。浏览器扩展和 Android 修改「最爱」时统一调用这个局部接口，只改单条记录的 `favorite` 字段：
 
 ```json
-{ "id": "<条目 id>", "favorite": true, "clientUpdatedAt": 1700000000000 }
+{ "id": "<条目 id>", "favorite": true, "clientUpdatedAt": 1700000000000, "baseRevision": 12 }
 ```
 
-- `clientUpdatedAt` 是改动方本机时间（毫秒）。服务端按「时间戳大的赢」裁决并发与离线重试：条目已有记录的 `favoriteUpdatedAt` 更大时跳过本次修改，返回 `{ "ok": true, "skipped": true, "favorite": <当前权威值>, "favoriteUpdatedAt": ... }`；相同时重试幂等。旧客户端不传该字段时按服务端接收时间处理，保持兼容
-- 成功返回 `{ "ok": true, "id": ..., "favorite": ..., "favoriteUpdatedAt": ..., "updatedAt": ... }`。按 id 原子更新，其它字段和其它条目原样保留，避免整份 PUT 覆盖掉其它设备期间新增的收藏
-- **权威规则**：`favorite` 以服务端按上述时间戳裁决后的值为准；`PUT /api/items` 全量快照不会覆盖服务端已存在条目的 `favorite` / `favoriteUpdatedAt`（只有新条目允许使用快照里的初始值）
+- `baseRevision` 是客户端已知的服务端 `favoriteRevision`（旧数据没有该字段按 `0`）。匹配时写入并分配新的 `favoriteRevision`；不匹配返回 `409 { code: "revision_conflict", datatype: "favorite", favorite, favoriteRevision, favoriteUpdatedAt, revision }`，客户端采纳服务端权威值与新修订号，不覆盖新设备
+- 旧客户端不传 `baseRevision` 时仍按 `clientUpdatedAt` 时间戳兼容：条目已有记录的 `favoriteUpdatedAt` 更大时跳过并返回 `{ "ok": true, "skipped": true, "favorite": <当前权威值>, "favoriteRevision": ..., "favoriteUpdatedAt": ... }`；相同值重复提交幂等
+- 成功返回 `{ "ok": true, "id": ..., "favorite": ..., "favoriteUpdatedAt": ..., "favoriteRevision": ..., "updatedAt": ... }`。按 id 原子更新，其它字段和其它条目原样保留，避免整份 PUT 覆盖掉其它设备期间新增的收藏
+- **权威规则**：`favorite` 以服务端裁决后的值为准；`PUT /api/items` 全量快照不会覆盖服务端已存在条目的 `favorite` / `favoriteUpdatedAt` / `favoriteRevision`（只有新条目允许使用快照里的初始值）
 - 浏览器扩展需要 CORS 预检支持 `PATCH`
 - 条目不存在返回 404，干净模式下写入返回 403
 
@@ -142,7 +146,7 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 { "id": "<条目 id>", "delta": 1 }
 ```
 
-`delta` 必须是 1–100 的整数，服务端做 `openCount += delta`（上限 100 万），返回 `{ "ok": true, "id": ..., "openCount": ..., "updatedAt": ... }`。条目不存在返回 404，干净模式下写入返回 403。
+`delta` 必须是 1–100 的整数，服务端做 `openCount += delta`（上限 100 万）并分配新的 `openCountRevision`，返回 `{ "ok": true, "id": ..., "openCount": ..., "openCountRevision": ..., "updatedAt": ... }`。条目不存在返回 404，干净模式下写入返回 403。
 
 **重要**：播放次数由这个接口独占写入。`PUT /api/items` 的全量推送会保留服务端已有的 `openCount`，所以扩展推整份快照不会抹掉手机端刚累加的次数；新条目可以带初始 `openCount`。
 
@@ -153,13 +157,13 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 ```json
 {
   "subtitles": [
-    { "key": "a1b2c3d4e5f6a7b8c9d0e1f2", "name": "abc-123.srt", "updatedAt": 1700000000000, "clientUpdatedAt": 1699999999000, "textLen": 4213, "style": { "offset": 1500 } }
+    { "key": "a1b2c3d4e5f6a7b8c9d0e1f2", "name": "abc-123.srt", "updatedAt": 1700000000000, "clientUpdatedAt": 1699999999000, "revision": 42, "textLen": 4213, "style": { "offset": 1500 } }
   ]
 }
 ```
 
-`key` 是作品页面地址的 SHA-256 前 24 位，由客户端计算，服务端不保存地址原文。客户端点「同步」时先拿这份清单，再按需逐个拉正文，避免一次传几 MB。
-已删除的字幕以墓碑摘要返回（`deleted: true`、`deletedAt`、`clientUpdatedAt`、`textLen: 0`），客户端据此识别远端删除；干净模式开启时返回空数组。
+`key` 是作品页面地址的 SHA-256 前 24 位，由客户端计算，服务端不保存地址原文。客户端点「同步」时先拿这份清单，再按需逐个拉正文，避免一次传几 MB。每条摘要带服务端 `revision`（旧数据为 `0`）。
+已删除的字幕以墓碑摘要返回（`deleted: true`、`deletedAt`、`clientUpdatedAt`、`revision`、`textLen: 0`），客户端据此识别远端删除；干净模式开启时返回空数组。
 
 ### `GET /api/subtitles/:key`
 
@@ -170,12 +174,13 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 需要鉴权，请求体：
 
 ```json
-{ "name": "abc-123.srt", "text": "1\n00:00:01,000 --> …", "style": { "offset": 1500, "size": 16 }, "clientUpdatedAt": 1700000000000 }
+{ "name": "abc-123.srt", "text": "1\n00:00:01,000 --> …", "style": { "offset": 1500, "size": 16 }, "clientUpdatedAt": 1700000000000, "baseRevision": 42 }
 ```
 
+- `baseRevision` 是客户端已知的服务端 `revision`（旧数据或首次上传为 `0`）。匹配时写入并分配新 `revision` 返回；不匹配返回 `409 { code: "revision_conflict", datatype: "subtitle", revision, record }`，客户端采纳服务端记录/墓碑
 - `text` 传空表示只更新样式，正文沿用服务端已有的
 - 不带 `style` 表示这次只更新正文，样式沿用服务端已有的
-- `clientUpdatedAt` 是这份字幕在写入方本机最后改动的时间（修改版本）；服务端拿它裁决先后，已有记录的该值更大时直接跳过（返回 `{ ok: true, skipped: true, ... }`），避免旧设备把新改动顶掉。不传则正常记录用服务端当前时间
+- 旧客户端不传 `baseRevision` 时仍按 `clientUpdatedAt` 兼容：已有记录的该值更大时直接跳过（返回 `{ ok: true, skipped: true, ... }`），避免旧设备把新改动顶掉。不传则正常记录用服务端当前时间
 - **删除墓碑保护**：服务端已有 `deleted: true` 墓碑时，只有带明确且晚于墓碑 `clientUpdatedAt` 的上传才会作为「恢复/重建」生效；不带版本或版本更旧的上传一律跳过并返回 `{ ok: true, skipped: true, deleted: true, clientUpdatedAt, deletedAt, updatedAt }`，旧设备不能把已删除字幕传回来
 - 正文上限 2MB，`name` 截断到 200 字符
 - `style` 只透传 `offset` / `size` / `color` / `bg` / `bold` / `pos` 六个字段
@@ -183,13 +188,22 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 
 ### `DELETE /api/subtitles/:key`
 
-需要鉴权。删除改为**逻辑删除**，不会删除文件；删除版本可通过 query（`?clientUpdatedAt=...`）或 JSON body 传入，不传则用服务端接收时间。即使尚未上传过该 key 也会写入墓碑。
+需要鉴权。删除改为**逻辑删除**，不会删除文件；删除版本可通过 query（`?clientUpdatedAt=...&baseRevision=...`）或 JSON body 传入，不传则用服务端接收时间。即使尚未上传过该 key 也会写入墓碑。
 
-- 墓碑记录保存 `deleted: true`、`deletedAt`（删除时间戳）、`clientUpdatedAt`（修改版本）、`updatedAt`
+- 新客户端携带 `baseRevision`；与当前 `revision` 不一致返回 `409 { code: "revision_conflict", datatype: "subtitle", revision, record }`，不删除也不复活，客户端采纳服务端记录/墓碑
+- 墓碑记录保存 `deleted: true`、`deletedAt`（删除时间戳）、`clientUpdatedAt`（修改版本）、`revision`（服务端修订号）、`updatedAt`
 - 若已有更新版本的正常字幕或墓碑，旧删除请求会返回 `{ ok: true, skipped: true, deleted, clientUpdatedAt, ... }` 不生效
 - 相同删除版本重试幂等，保留原 `deletedAt`
-- 恢复规则：重新上传时必须带比墓碑更新的 `clientUpdatedAt`，服务端写回正常记录并清除墓碑
+- 恢复规则：新客户端带匹配墓碑 `revision` 的 `baseRevision` 上传即可写回正常记录并分配新修订号；旧客户端仍必须带严格晚于墓碑的 `clientUpdatedAt`
 - 干净模式下返回 `403`（`code: "clean_mode"`）
+
+### 续播进度接口
+
+`PUT /api/progress/:key` 需要鉴权，请求体 `{ "position": 12.5, "duration": 100, "clientUpdatedAt": 1700000000000, "baseRevision": 0 }`；`position=0` 表示从头播/已看完的清除墓碑。`key` 是 `SHA256(作品基础编号)` 前 24 位，`position`/`duration` 单位为秒。
+
+- 成功返回 `{ "ok": true, "key": ..., "position": ..., "duration": ..., "clientUpdatedAt": ..., "updatedAt": ..., "revision": ... }`；数据落在 `data/progress/<key>.json`
+- `baseRevision` 与当前记录 `revision` 不一致返回 `409 { code: "revision_conflict", datatype: "progress", revision, record }`，客户端采纳服务端记录；旧客户端不传 `baseRevision` 时仍按 `clientUpdatedAt` 大的赢兼容
+- `GET /api/progress` 列出全部进度摘要，`GET /api/progress/:key` 读取单条；旧数据没有 `revision` 时按 `0` 返回并兼容旧时间戳
 
 ### `GET /api/highlights`
 
@@ -198,23 +212,24 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 ```json
 {
   "highlights": [
-    { "key": "a1b2c3d4e5f6a7b8c9d0e1f2", "at": 134.57, "clientUpdatedAt": 1700000000000, "updatedAt": 1700000000100 }
+    { "key": "a1b2c3d4e5f6a7b8c9d0e1f2", "at": 134.57, "clientUpdatedAt": 1700000000000, "updatedAt": 1700000000100, "revision": 42 }
   ]
 }
 ```
 
-`key` 是客户端算的 `SHA256(作品基础编号)` 前 24 位，同一作品的不同版本共用。`at` 单位是秒；没记录则 `404`。
+`key` 是客户端算的 `SHA256(作品基础编号)` 前 24 位，同一作品的不同版本共用。`at` 单位是秒；记录带服务端 `revision`（旧数据为 `0`）；没记录则 `404`。
 
 ### `PUT /api/highlights/:key`
 
 需要鉴权，请求体：
 
 ```json
-{ "at": 134.57, "clientUpdatedAt": 1700000000000 }
+{ "at": 134.57, "clientUpdatedAt": 1700000000000, "baseRevision": 42 }
 ```
 
-- `at` 传 `0` 表示删除（留墓碑，其它设备按时间戳决定是否跟着删）
-- `clientUpdatedAt` 是写入方本机最后改动时间；已有记录的该值更大时直接跳过，返回 `{ ok: true, skipped: true }`
+- `baseRevision` 与当前记录 `revision` 不一致返回 `409 { code: "revision_conflict", datatype: "highlight", revision, record }`，客户端采纳服务端记录；不匹配不会覆盖
+- `at` 传 `0` 表示删除（写 `at=0` 墓碑并分配新修订号，随同步传播）
+- 旧客户端不传 `baseRevision` 时按 `clientUpdatedAt` 兼容：已有记录的该值更大时直接跳过，返回 `{ ok: true, skipped: true, ... }`
 - 干净模式下返回 `403`
 - 数据落在 `data/highlights/<key>.json`，原子写入
 
@@ -341,14 +356,17 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 ```
 server.mjs          全部服务逻辑
 start.ps1           启动脚本（输出追加到日志）
-deploy.ps1          注册计划任务、可选网络映射
+SYNC_PROTOCOL.md    三端统一数据同步协议（权威来源/冲突/墓碑）
+MIGRATION.md        旧版独立服务数据迁移、修订号转换与回滚说明
 public/             内置浏览端（PWA）
   index.html
   app.js            加载、筛选、分页、详情
   cards.js          卡片与详情渲染
   sw.js             Service Worker 离线壳
   *.css
+tests/server.test.mjs 服务端协议/安全/迁移兼容测试
 tools/gen-icons.mjs 生成应用图标
+tools/verify-legacy-data.mjs 旧数据目录迁移校验脚本
 data/               运行时数据（已忽略，不提交）
 ```
 

@@ -1294,3 +1294,164 @@ test('规则备份：解析规则与范围规则随快照存储，旧客户端�
     stop(server);
   }
 });
+
+test('旧数据迁移：无修订号的旧数据与旧客户端可以平滑升级', async () => {
+  const dataDir = tempDir();
+  const PG_KEY = '1'.repeat(24);
+  const legacyItem = {
+    id: 'legacy-1',
+    url: 'https://legacy.example/1',
+    title: '旧收藏',
+    tags: ['旧'],
+    favorite: true,
+    favoriteUpdatedAt: 1700000000100,
+    watched: true,
+    lastOpenedAt: 1700000000000,
+    openCount: 7,
+    extras: [],
+    cover: '',
+    source: { id: 'legacy', name: '旧站' },
+    createdAt: 1600000000000,
+    updatedAt: 1700000000100,
+  };
+  // 模拟迁移过来的旧数据目录：items.json 无 revision，记录无 favoriteRevision/openCountRevision，
+  // 进度文件无 revision，且没有 revision.json。
+  fs.writeFileSync(
+    path.join(dataDir, 'items.json'),
+    JSON.stringify({ schemaVersion: 1, updatedAt: 1700000000000, items: [legacyItem] }),
+  );
+  fs.mkdirSync(path.join(dataDir, 'progress'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataDir, 'progress', `${PG_KEY}.json`),
+    JSON.stringify({
+      key: PG_KEY,
+      position: 12.5,
+      duration: 100,
+      clientUpdatedAt: 1700000000200,
+      updatedAt: 1700000000201,
+    }),
+  );
+
+  let server = await launch(dataDir);
+  try {
+    const items = await api(server.base, 'GET', '/api/items');
+    assert.equal(items.status, 200);
+    assert.equal(items.data.revision, 0, '旧快照没有修订号时按 0 读取');
+    assert.equal(items.data.items.length, 1);
+    assert.equal(items.data.items[0].title, '旧收藏');
+    assert.equal(items.data.items[0].favorite, true);
+    assert.equal(items.data.items[0].openCount, 7);
+    const progress = await api(server.base, 'GET', `/api/progress/${PG_KEY}`);
+    assert.equal(progress.status, 200);
+    assert.equal(progress.data.revision, 0, '旧记录没有修订号时按 0 返回');
+    assert.equal(progress.data.position, 12.5);
+
+    // 旧客户端（不带 baseRevision）照常同步，且快照首次写入后分配新修订号；
+    // 已存在条目的服务端最爱/播放次数不会被旧快照覆盖。
+    const oldPut = await api(server.base, 'PUT', '/api/items', {
+      items: [{ ...legacyItem, title: '旧客户端更新', favorite: false, openCount: 0 }],
+    });
+    assert.equal(oldPut.status, 200);
+    assert.equal(oldPut.data.revision, 1);
+    const afterOld = await api(server.base, 'GET', '/api/items');
+    assert.equal(afterOld.data.items[0].title, '旧客户端更新');
+    assert.equal(afterOld.data.items[0].favorite, true);
+    assert.equal(afterOld.data.items[0].openCount, 7);
+    const snapshotRevision = afterOld.data.revision;
+
+    // 新客户端拿过期修订号提交快照被明确 409 拦截，不覆盖新数据
+    const stalePut = await api(server.base, 'PUT', '/api/items', {
+      baseRevision: 0,
+      items: [{ ...legacyItem, title: '旧设备覆盖' }],
+    });
+    assert.equal(stalePut.status, 409);
+    assert.equal(stalePut.data.code, 'revision_conflict');
+    assert.equal(stalePut.data.datatype, 'snapshot');
+    assert.equal(stalePut.data.revision, snapshotRevision);
+    assert.equal((await api(server.base, 'GET', '/api/items')).data.items[0].title, '旧客户端更新');
+
+    // 旧数据的条目 favoriteRevision=0：新客户端首次带 baseRevision=0 修改成功并获得权威修订号
+    const fav = await api(server.base, 'PATCH', '/api/items/favorite', {
+      id: 'legacy-1',
+      favorite: false,
+      baseRevision: 0,
+      clientUpdatedAt: 100,
+    });
+    assert.equal(fav.status, 200);
+    assert.equal(fav.data.favorite, false);
+    assert.ok(fav.data.favoriteRevision > 0);
+    const favStale = await api(server.base, 'PATCH', '/api/items/favorite', {
+      id: 'legacy-1',
+      favorite: true,
+      baseRevision: 0,
+      clientUpdatedAt: 9999999999999,
+    });
+    assert.equal(favStale.status, 409);
+    assert.equal(favStale.data.code, 'revision_conflict');
+    assert.equal(favStale.data.favorite, false);
+    assert.equal(favStale.data.favoriteRevision, fav.data.favoriteRevision);
+
+    // 旧进度记录 revision=0：新客户端首次带 baseRevision=0 写入成功并分配修订号
+    const pg = await api(server.base, 'PUT', `/api/progress/${PG_KEY}`, {
+      position: 30,
+      duration: 100,
+      clientUpdatedAt: 1,
+      baseRevision: 0,
+    });
+    assert.equal(pg.status, 200);
+    assert.ok(pg.data.revision > 0);
+    const pgStale = await api(server.base, 'PUT', `/api/progress/${PG_KEY}`, {
+      position: 60,
+      duration: 100,
+      clientUpdatedAt: 2,
+      baseRevision: 0,
+    });
+    assert.equal(pgStale.status, 409);
+    assert.equal(pgStale.data.code, 'revision_conflict');
+    assert.equal(pgStale.data.datatype, 'progress');
+    assert.equal(pgStale.data.record.position, 30);
+
+    // 旧客户端不带 baseRevision 继续按时间戳兼容：更新的时间戳能写，更旧的时间戳被跳过
+    const legacyNewer = await api(server.base, 'PUT', `/api/progress/${PG_KEY}`, {
+      position: 70,
+      duration: 100,
+      clientUpdatedAt: 9999999999999,
+    });
+    assert.equal(legacyNewer.status, 200);
+    assert.equal(legacyNewer.data.position, 70);
+    const legacyOlder = await api(server.base, 'PUT', `/api/progress/${PG_KEY}`, {
+      position: 80,
+      duration: 100,
+      clientUpdatedAt: 1,
+    });
+    assert.equal(legacyOlder.status, 200);
+    assert.equal(legacyOlder.data.skipped, true);
+    assert.equal(legacyOlder.data.position, 70);
+
+    const revisionFile = JSON.parse(fs.readFileSync(path.join(dataDir, 'revision.json'), 'utf8'));
+    assert.ok(revisionFile.revision > 0, '首次新写入后应落盘 revision.json');
+  } finally {
+    stop(server);
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  server = await launch(dataDir);
+  try {
+    // 重启后快照修订号与服务端修订号计数都不回退
+    const restarted = await api(server.base, 'GET', '/api/items');
+    assert.equal(restarted.data.revision, 1);
+    const staleAfterRestart = await api(server.base, 'PUT', '/api/items', {
+      baseRevision: 0,
+      items: [{ ...legacyItem, title: '重启后旧设备覆盖' }],
+    });
+    assert.equal(staleAfterRestart.status, 409);
+    const newPut = await api(server.base, 'PUT', '/api/items', {
+      baseRevision: 1,
+      items: [{ ...legacyItem, title: '新客户端更新' }],
+    });
+    assert.equal(newPut.status, 200);
+    assert.ok(newPut.data.revision > 1);
+  } finally {
+    stop(server);
+  }
+});

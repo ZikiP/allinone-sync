@@ -1,6 +1,6 @@
 # Favour 数据同步协议（FAV-007）
 
-本文档定义 Favour 三个项目（`favour-sync` 同步服务、`favour-plugin` Chrome 扩展、`favour-player` Android 播放器）之间每类数据的**权威来源、读写职责、合并位置、冲突策略、删除传播和离线补传规则**。接口实现与字段以 `favour-sync/server.mjs` 为准，新增同步数据时必须先更新本协议再实施。
+本文档定义 Favour 三个项目（`favour-sync` 同步服务、`favour-plugin` Chrome 扩展、`favour-player` Android 播放器）之间每类数据的**权威来源、读写职责、合并位置、冲突策略、删除传播和离线补传规则**。接口实现与字段以 `allinone-sync/services/favour-sync/server.mjs` 为准（该目录是服务端唯一权威源码，原独立仓库 `ZikiP/favour-sync` 已归档只读），新增同步数据时必须先更新本协议再实施。旧版数据迁移、修订号懒分配与回滚见 [MIGRATION.md](MIGRATION.md)。
 
 ## 1. 基本约定
 

@@ -1493,7 +1493,7 @@ async function handleRequest(req, res) {
   }
 
   // 跨设备续播进度。key 与高光同口径：SHA256(作品编号) 前 24 位，服务端不可逆看不到番号。
-  // position/duration 单位秒；position<=0 表示「从头播/已看完」的清除标记。时间戳大的赢。
+  // position/duration 单位秒；position<=0 表示「从头播/已看完」的清除标记。新协议按修订号裁决，旧客户端兼容时间戳。
   if (pathname === '/api/progress' || pathname.startsWith('/api/progress/')) {
     if (!authOk(req)) {
       json(res, 401, { error: 'unauthorized' });
