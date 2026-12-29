@@ -131,6 +131,7 @@ if (-not $SkipTailscale) {
     } else {
         & tailscale serve --bg --yes --set-path /sync $Port 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
         & tailscale serve --bg --yes --set-path /zeno-sync 8794 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+        & tailscale serve --bg --yes --set-path /relay 8795 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
         $status = (& tailscale serve status 2>&1) -join "`n"
         if ($status -match 'https://([A-Za-z0-9._-]+\.ts\.net)') {
             $tsHost = $Matches[1]

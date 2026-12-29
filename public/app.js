@@ -111,7 +111,7 @@ function statusInfo(service) {
 }
 
 function kindLabel(kind) {
-  return { favour: '收藏同步', zeno: '漫画同步', exam: '复习同步' }[kind] || kind || 'sync';
+  return { favour: '收藏同步', zeno: '漫画同步', exam: '复习同步', relay: '中转站' }[kind] || kind || 'sync';
 }
 
 function statTiles(service) {
@@ -138,6 +138,14 @@ function statTiles(service) {
       ['进度同步', stats.hasProgress ? '已同步' : '暂无'],
       ['进度字段', stats.stateKeys ?? 0],
       ['更新时间', formatTime(stats.updatedAt)],
+    ];
+  }
+  if (service.kind === 'relay') {
+    return [
+      ['文本', stats.texts ?? 0],
+      ['文件', stats.files ?? 0],
+      ['占用', formatBytes(stats.bytes)],
+      ['最近投递', formatTime(stats.updatedAt)],
     ];
   }
   return [['状态', service.health && service.health.ok ? 'OK' : '—']];

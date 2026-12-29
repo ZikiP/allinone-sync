@@ -14,27 +14,28 @@
 | `services/favour-sync` | `favour-sync` | 8789 | 收藏快照、播放次数、最爱、续播进度、共享字幕、高光时刻、设备偏好 |
 | `services/zeno-sync` | `zeno-sync` | 8794 | 漫画书架、阅读进度、书签、插件、偏好、删除墓碑（从 Zeno 抽出的独立同步服务） |
 | `services/exam-review` | `exam-review` | 8793 | 事业编复习进度同步、每日复习清单、复习站点 |
+| `services/relay` | `relay` | 8795 | 跨设备文本、密钥与文件中转（定时过期，可随时删除） |
 
 平台自身监听 **8790**，提供：
 
 - **进程管理**：拉起、停止、重启每个 sync 服务；异常退出自动退避重启；启动前自动清理占用目标端口的残留孤儿进程
 - **统一探活**：定时检查每个服务的健康接口，状态变化写入日志
-- **同步统计**：把三个服务不同结构的健康数据归一成统一字段展示
+- **同步统计**：把各服务不同结构的健康数据归一成统一字段展示
 - **日志**：平台日志 + 每个服务独立日志（捕获子进程 stdout/stderr），按大小轮转
 - **管理面板**：网页面板查看状态、统计、启停服务与实时日志
 - **Ops 接入**：平台本身作为一个普通服务登记到 Ops 面板，由 Ops 启停和查看日志
 
 ```
-                        ┌──────────────────────────────┐
-   Ops 面板 ──────────▶ │      allinone-sync :8790     │
-   (启停 / 看日志)       │  控制面 · 探活 · 日志 · 面板   │
-                        └───────┬──────┬──────┬────────┘
-                                │      │      │  子进程 + 日志捕获
-                    ┌───────────┘      │      └───────────┐
-                    ▼                  ▼                  ▼
-          services/favour-sync  services/zeno-sync  services/exam-review
-               :8789                :8794               :8793
-          收藏/进度/字幕/高光     书架/进度/书签/插件     复习进度/每日清单
+                        ┌──────────────────────────────────────┐
+   Ops 面板 ──────────▶ │          allinone-sync :8790         │
+   (启停 / 看日志)       │     控制面 · 探活 · 日志 · 面板       │
+                        └────┬──────┬──────┬──────────┬───────┘
+                             │      │      │          │  子进程 + 日志捕获
+                 ┌───────────┘      │      │          └──────────┐
+                 ▼                  ▼      ▼                     ▼
+       services/favour-sync  services/zeno-sync  services/exam-review  services/relay
+            :8789                :8794               :8793              :8795
+       收藏/进度/字幕/高光     书架/进度/书签/插件     复习进度/每日清单   文本/密钥/文件中转
 ```
 
 ## 快速开始
@@ -50,7 +51,7 @@ node server.mjs
 首次启动会：
 
 1. 在 `data/token.txt` 生成平台访问令牌；
-2. 读取 `services.json`，按配置拉起三个 sync 服务；
+2. 读取 `services.json`，按配置拉起所有 sync 服务；
 3. 日志写入 `logs/allinone-sync.log` 与 `logs/<服务id>.log`。
 
 打开 `http://127.0.0.1:8790/sync/`，输入 `data/token.txt` 里的令牌即可进入面板。
@@ -74,7 +75,8 @@ allinone-sync/
 ├── services/
 │   ├── favour-sync/           # 独立项目：收藏与播放数据同步
 │   ├── zeno-sync/             # 独立项目：Zeno 多端同步（独立版）
-│   └── exam-review/           # 独立项目：事业编复习站点 + 进度同步
+│   ├── exam-review/           # 独立项目：事业编复习站点 + 进度同步
+│   └── relay/                 # 独立项目：跨设备文本、密钥与文件中转站
 ├── tests/platform.test.mjs    # 平台集成测试
 ├── services.json              # 服务编排配置（入库）
 ├── services.local.json        # 本机覆盖配置（可选，不入库）
@@ -135,7 +137,7 @@ allinone-sync/
 | `platform.logFile` / `logMaxBytes` / `logKeep` | 平台日志与轮转策略 |
 | `platform.healthIntervalMs` | 健康检查间隔（毫秒） |
 | `platform.autoStart` / `autoRestart` | 启动时是否自动拉起服务 / 子进程异常退出是否自动重启 |
-| `services[].kind` | 统计适配器类型：`favour` / `zeno` / `exam` / `generic` |
+| `services[].kind` | 统计适配器类型：`favour` / `zeno` / `exam` / `relay` / `generic` |
 | `services[].dir` / `entry` | 独立服务项目目录与入口文件 |
 | `services[].host` / `port` | 传给子进程的 `HOST` / `PORT` |
 | `services[].healthPath` | 健康检查路径，默认 `/api/health` |
@@ -245,6 +247,7 @@ curl -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:8790/api/logs?service=a
 | `favour-sync` | JSON 目录复制 | 复制 `items.json`（含收藏、站点解析规则 `parserRules`、范围规则 `settings.whitelist`）、`profiles/`、`subtitles/`、`highlights/`、`progress/`、`revision.json`、`privacy.json`、`storage.json` 等；排除 `backups/` 与令牌 |
 | `zeno-sync` / Zeno | `VACUUM INTO` | 生成一致性 SQLite 快照，不复制 `.db-wal` / `.db-shm`，并做 `PRAGMA integrity_check` |
 | `exam-review` | 文件复制 | 只备份 `progress.json`；`daily.json` 是可重建缓存，不备份 |
+| `relay` | 跳过 | 临时中转数据可能包含密钥，**不纳入云备份**，到期自动清理 |
 | 平台 | 文件复制 | `services.json`、`services.local.json`；令牌默认排除（`includeTokens` 可开） |
 | 日志 | 可选 | `includeLogs: true` 时复制当前 `*.log` |
 
@@ -328,7 +331,7 @@ node scripts/restore.mjs <快照目录> --only favour-sync,exam-review
 - Ops 通过 `http://127.0.0.1:8790/api/health` 探活
 - Ops 通过计划任务 `AllInOneSync` 启停/重启平台（结束平台进程树时子服务一并退出）
 - Ops 日志弹窗直接读取 `logs/allinone-sync.log`
-- 平台内各 sync 服务由平台自己的面板与 API 管理，不再单独注册到 Ops
+- 平台内各 sync 服务由平台自己的面板与 API 管理，不再单独注册到 Ops；需要快捷入口时可在 Ops 配置中转站只读卡片：`"managedBy": "allinone-sync"`，Ops 只负责探活、看日志和打开页面，启停仍由平台托管
 
 从旧的分散部署迁移时，记得停用旧的 `FavourSync` / `ExamReview` 计划任务，避免和平台拉起的服务抢占同一端口。
 
@@ -343,7 +346,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy.ps1
 1. 创建 `data/`、`logs/` 并生成平台令牌；
 2. 注册登录自启计划任务 `AllInOneSync` 并启动平台；
 3. 做本机健康检查；
-4. 配置 Tailscale Serve：`/sync` → 8790，`/zeno-sync` → 8794；
+4. 配置 Tailscale Serve：`/sync` → 8790，`/zeno-sync` → 8794，`/relay` → 8795；
 5. 输出平台地址与令牌。
 
 可用参数：`-Port 8790`、`-SkipTask`、`-SkipBackupTask`、`-SkipTailscale`。以管理员身份运行时平台任务与备份任务都会注册为 S4U（开机/定时无人值守）；普通权限运行时回退为登录会话任务。
@@ -355,15 +358,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-platform-tas
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-backup-task.ps1 -RunNow
 ```
 
-三个服务也可以脱离平台单独运行，各自目录下的 `start.ps1` 已改为相对路径启动：
+各服务也可以脱离平台单独运行，各自目录下的 `start.ps1` 已改为相对路径启动：
 
 ```powershell
 powershell -NoProfile -File services\favour-sync\start.ps1
 powershell -NoProfile -File services\zeno-sync\start.ps1
 powershell -NoProfile -File services\exam-review\start.ps1
+powershell -NoProfile -File services\relay\start.ps1
 ```
 
-## 三个 sync 服务
+## 各 sync 服务
 
 ### services/favour-sync
 
@@ -398,21 +402,35 @@ powershell -NoProfile -File services\exam-review\start.ps1
 
 默认端口 8793，默认挂载前缀 `/exam`（`BASE_PATH` 可改），数据目录由 `EXAM_DATA_DIR` 指定（本平台默认 `services/exam-review/data`）。
 
+### services/relay
+
+跨设备文本、密钥与文件中转站，手机和桌面浏览器通用：
+
+- 默认端口 8795，默认挂载前缀 `/relay`（`BASE_PATH` 可改），数据目录由 `RELAY_DATA_DIR` 指定（本平台默认 `data/relay`）
+- 文本 / 密钥：粘贴发送、保留原文格式，可隐藏或一键复制
+- 文件：支持拖拽、多选、直接粘贴截图或文件，上传进度显示，完成后直接下载
+- 鉴权：默认关闭令牌（`RELAY_AUTH=off`），仅依赖 Tailscale / 私有网络隔离；需要额外保护时设置 `RELAY_AUTH=on`，令牌位于 `data/relay/token.txt`（`RELAY_TOKEN` 可覆盖），页面输入一次后通过 HttpOnly Cookie 记住，API 也可用 `Authorization: Bearer <token>`
+- 临时保留：默认 72 小时（`RELAY_TTL_HOURS`），单文件上限 200 MB（`RELAY_MAX_FILE_MB`），文本上限 512 KB；到期自动清理并删除磁盘文件，页面可单条删除或一键清空
+- 实时更新：SSE `/api/events` 在内容变化时通知其它设备立即刷新
+- 备份：中转内容可能包含密钥，不纳入统一云备份
+- 接口：`GET /api/health`、`POST /api/auth`、`POST /api/auth/logout`、`GET/DELETE /api/items`、`POST /api/texts`、`DELETE /api/texts/:id`、`POST /api/files?name=...`、`GET /api/files/:id/download`、`DELETE /api/files/:id`、`GET /api/events`
+
 ## 测试
 
 ```bash
-node --test tests/platform.test.mjs services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs
+node --test tests/platform.test.mjs tests/backup.test.mjs services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs services/relay/tests/relay.test.mjs
 # 或
 npm test
 ```
 
-测试覆盖：平台鉴权/概览/启停重启/日志/自动重启、zeno-sync 推送拉取/幂等/LWW 冲突/删除墓碑/插件删除、exam-review 进度与每日清单、favour-sync 的完整数据安全用例。
+测试覆盖：平台鉴权/概览/启停重启/日志/自动重启、统一备份与恢复、zeno-sync 推送拉取/幂等/LWW 冲突/删除墓碑/插件删除、exam-review 进度与每日清单、favour-sync 的完整数据安全用例、relay 的鉴权/文本/文件/过期清理/实时事件。
 
 ## 安全说明
 
 - 平台管理 API 与面板使用 Bearer 令牌鉴权，令牌保存在 `data/token.txt`，不要提交到仓库。
 - `favour-sync` 默认监听 `0.0.0.0` 以支持家庭局域网直连，接口仍需要 Bearer 令牌；不需要局域网直连时在 `services.local.json` 里把该服务 `"host"` 设为 `"127.0.0.1"`，或挂 HTTPS 反代。
-- Zeno（8788）、`zeno-sync`（8794）、exam（8793）、平台（8790）、Ops（8791）都只监听 `127.0.0.1`，统一经 Tailscale Serve 访问。
+- Zeno（8788）、`zeno-sync`（8794）、exam（8793）、relay（8795）、平台（8790）、Ops（8791）都只监听 `127.0.0.1`，统一经 Tailscale Serve 访问。
+- 中转站默认不启用访问令牌（`RELAY_AUTH=off`），同一 Tailscale 网络内的设备可直接访问，适合个人内部使用；不要把 8795 端口或 `/relay` 暴露到公网。如需额外保护可设 `RELAY_AUTH=on`，令牌位于 `data/relay/token.txt`，页面输入后写入 HttpOnly Cookie。中转内容默认 72 小时自动过期，且不会进入 OneDrive 云备份；但服务端磁盘上的临时内容仍是明文，敏感内容取走后建议手动删除。
 - 建议只通过 Tailscale 等私有网络暴露平台与各服务。
 - `data/`、`logs/`、`services.local.json`、`*.db` 已加入 `.gitignore`，不会包含运行时数据与令牌。
 

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2eee4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#11100e" media="(prefers-color-scheme: dark)">
+  <meta name="robots" content="noindex, nofollow">
+  <title>中转站 · Relay</title>
+  <base href="__BASE_HREF__">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"></div>
+
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 8h15M15 4l4 4-4 4"/>
+          <path d="M20 16H5M9 12l-4 4 4 4"/>
+        </svg>
+      </span>
+      <div class="brand-copy">
+        <strong>中转站<span class="slash">/</span><span class="latin">RELAY</span></strong>
+        <span id="connLine">正在连接…</span>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="pill" id="livePill" hidden>LIVE</span>
+      <button type="button" class="icon-btn" id="refreshBtn" title="刷新" aria-label="刷新">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-.6 4"/><path d="M20 4v7h-7"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="logoutBtn" title="更换令牌" aria-label="更换令牌" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 3l4 4M14 6l4 4"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-label="说明">
+      <div class="intro-main">
+        <p class="eyebrow">PRIVATE DROP · TAILNET ONLY</p>
+        <h1>把密钥和文件，<br><em>从这台设备送到那台。</em></h1>
+        <p class="lede">同一私有网络内打开即用，内容定时过期，也可以随时手动删除。</p>
+      </div>
+      <dl class="intro-meta">
+        <div>
+          <dt>保留时间</dt>
+          <dd id="ttlLabel">—</dd>
+        </div>
+        <div>
+          <dt>单文件上限</dt>
+          <dd id="maxFileLabel">—</dd>
+        </div>
+        <div>
+          <dt>传输方向</dt>
+          <dd>双向 · 即发即取</dd>
+        </div>
+      </dl>
+    </section>
+
+    <div class="workspace">
+      <section class="composer" aria-label="发送内容">
+        <article class="panel text-panel">
+          <header class="panel-head">
+            <div class="panel-title">
+              <span class="step-no">01</span>
+              <h2>文本 / 密钥</h2>
+            </div>
+            <span class="hint" id="textHint">0 字符</span>
+          </header>
+          <textarea id="textInput" placeholder="粘贴文本、API Key、SSH 私钥或命令…" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="要发送的文本"></textarea>
+          <div class="panel-foot">
+            <span class="note">保留原文格式，另一台设备可直接复制</span>
+            <button type="button" class="btn primary" id="sendTextBtn">发送文本</button>
+          </div>
+        </article>
+
+        <article class="panel file-panel">
+          <header class="panel-head">
+            <div class="panel-title">
+              <span class="step-no">02</span>
+              <h2>文件</h2>
+            </div>
+            <span class="hint">支持多选</span>
+          </header>
+          <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="上传文件">
+            <input id="fileInput" type="file" multiple hidden>
+            <span class="drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            </span>
+            <div class="drop-copy">
+              <strong>拖拽文件到这里</strong>
+              <span>或点击选择 · 也支持直接粘贴截图 / 文件</span>
+            </div>
+          </div>
+          <div class="uploads" id="uploads" hidden></div>
+          <div class="panel-foot">
+            <span class="note" id="dropNote">逐个上传，完成后出现在右侧清单</span>
+          </div>
+        </article>
+      </section>
+
+      <section class="manifest" aria-label="中转清单">
+        <header class="manifest-head">
+          <div>
+            <p class="eyebrow">MANIFEST</p>
+            <h2>中转清单 <span class="count" id="itemCount">0</span></h2>
+          </div>
+          <button type="button" class="btn ghost" id="clearAllBtn">清空全部</button>
+        </header>
+
+        <div class="empty" id="emptyState">
+          <span class="empty-glyph" aria-hidden="true">◌</span>
+          <strong>还没有中转内容</strong>
+          <p>在左侧发送一段文本或上传文件，另一台设备打开此页即可取走。</p>
+        </div>
+
+        <div class="group" id="textList" hidden>
+          <h3 class="group-title"><span>文本与密钥</span><span class="count" id="textCount">0</span></h3>
+          <div class="stack" id="textCards"></div>
+        </div>
+
+        <div class="group" id="fileList" hidden>
+          <h3 class="group-title"><span>文件</span><span class="count" id="fileCount">0</span></h3>
+          <div class="stack" id="fileCards"></div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="foot">仅 Tailscale 私有网络可见 · 到期自动清理 · 可随时手动删除</footer>
+  </main>
+
+  <dialog class="dialog" id="authDialog">
+    <form id="authForm">
+      <p class="eyebrow">ACCESS TOKEN</p>
+      <h2>输入中转站令牌</h2>
+      <p class="dialog-copy">令牌位于服务器 <code>data/relay/token.txt</code>，输入一次后本设备会记住。</p>
+      <input id="tokenInput" type="password" autocomplete="off" placeholder="访问令牌" aria-label="访问令牌">
+      <p id="authError" class="error" hidden></p>
+      <button type="submit" class="btn primary wide">进入中转站</button>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="./app.js" type="module"></script>
+</body>
+</html>

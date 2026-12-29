@@ -59,6 +59,8 @@ async function buildFixture() {
   const favourDir = path.join(root, 'data', 'favour-sync');
   const zenoDir = path.join(root, 'data', 'zeno-sync');
   const examDir = path.join(root, 'data', 'exam-review');
+  const relayDir = path.join(root, 'data', 'relay');
+  fs.mkdirSync(path.join(relayDir, 'files'), { recursive: true });
   fs.mkdirSync(path.join(favourDir, 'profiles'), { recursive: true });
   fs.mkdirSync(path.join(favourDir, 'subtitles'), { recursive: true });
   fs.mkdirSync(path.join(favourDir, 'highlights'), { recursive: true });
@@ -97,11 +99,24 @@ async function buildFixture() {
     updatedAt: 100,
   });
   writeJson(path.join(examDir, 'daily.json'), { date: '2026-12-26', sections: [] });
+  writeJson(path.join(relayDir, 'store.json'), {
+    version: 1,
+    texts: [{ id: 't1', content: '-----BEGIN KEY-----', createdAt: 100, expiresAt: 9999999999999 }],
+    files: [],
+  });
+  fs.writeFileSync(path.join(relayDir, 'files', 'secret-key'), 'private material', 'utf8');
+  fs.writeFileSync(path.join(relayDir, 'token.txt'), 'relay-token', 'utf8');
 
   fs.writeFileSync(path.join(root, 'data', 'token.txt'), 'platform-token', 'utf8');
   writeJson(path.join(root, 'logs', 'allinone-sync.log'), { noop: true });
 
-  const [platformPort, favourPort, zenoPort, examPort] = await Promise.all([freePort(), freePort(), freePort(), freePort()]);
+  const [platformPort, favourPort, zenoPort, examPort, relayPort] = await Promise.all([
+    freePort(),
+    freePort(),
+    freePort(),
+    freePort(),
+    freePort(),
+  ]);
   const config = {
     platform: {
       id: 'allinone-sync',
@@ -152,13 +167,21 @@ async function buildFixture() {
         port: examPort,
         env: { EXAM_DATA_DIR: examDir },
       },
+      {
+        id: 'relay',
+        name: 'Relay',
+        kind: 'relay',
+        dir: path.join(root, 'services', 'relay'),
+        port: relayPort,
+        env: { RELAY_DATA_DIR: relayDir },
+      },
     ],
   };
   const configFile = path.join(root, 'services.json');
   const localFile = path.join(root, 'services.local.json');
   writeJson(configFile, config);
   writeJson(localFile, {});
-  return { root, favourDir, zenoDir, examDir, dbPath, config, configFile, localFile };
+  return { root, favourDir, zenoDir, examDir, relayDir, dbPath, config, configFile, localFile };
 }
 
 test('备份：CLI 生成快照、manifest 校验、OneDrive 复制与恢复往返', async () => {
@@ -192,6 +215,7 @@ test('备份：CLI 生成快照、manifest 校验、OneDrive 复制与恢复往�
     assert.ok(!paths.some((p) => p.startsWith('favour-sync/backups/')), '不备份 favour 自身备份目录');
     assert.ok(!paths.includes('exam-review/daily.json'), '不备份派生缓存 daily.json');
     assert.ok(!paths.includes('platform/token.txt'), '默认不备份平台令牌');
+    assert.ok(!paths.some((p) => p.startsWith('relay/')), '中转站临时数据（可能含密钥）不进入云备份');
 
     const snapDb = new DatabaseSync(path.join(state.snapshotDir, 'zeno-sync', 'zeno.db'), { readOnly: true });
     assert.equal(snapDb.prepare('SELECT value FROM settings WHERE key = ?').get('theme').value, '"dark"');

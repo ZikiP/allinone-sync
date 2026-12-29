@@ -3,16 +3,16 @@
   "version": "1.0.0",
   "private": false,
   "type": "module",
-  "description": "多设备同步服务整合平台：统一管理 favour-sync、zeno-sync 与事业编复习同步服务",
+  "description": "多设备同步服务整合平台：统一管理 favour-sync、zeno-sync、事业编复习同步与中转站",
   "license": "MIT",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test tests/platform.test.mjs tests/backup.test.mjs services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs",
+    "test": "node --test tests/platform.test.mjs tests/backup.test.mjs services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs services/relay/tests/relay.test.mjs",
     "test:platform": "node --test tests/platform.test.mjs tests/backup.test.mjs",
-    "test:services": "node --test services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs"
+    "test:services": "node --test services/zeno-sync/tests/sync.test.mjs services/exam-review/tests/exam.test.mjs services/favour-sync/tests/server.test.mjs services/relay/tests/relay.test.mjs"
   },
   "keywords": [
     "sync",

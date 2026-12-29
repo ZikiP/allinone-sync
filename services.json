@@ -76,6 +76,26 @@
         "BASE_PATH": "/exam",
         "EXAM_DATA_DIR": "${ROOT}/services/exam-review/data"
       }
+    },
+    {
+      "id": "relay",
+      "name": "中转站",
+      "description": "跨设备文本、密钥与文件中转，定时过期，可随时删除",
+      "kind": "relay",
+      "dir": "services/relay",
+      "entry": "server.mjs",
+      "host": "127.0.0.1",
+      "port": 8795,
+      "healthPath": "/api/health",
+      "url": "",
+      "logFile": "logs/relay.log",
+      "env": {
+        "BASE_PATH": "/relay",
+        "RELAY_DATA_DIR": "${ROOT}/data/relay",
+        "RELAY_AUTH": "off",
+        "RELAY_TTL_HOURS": "72",
+        "RELAY_MAX_FILE_MB": "200"
+      }
     }
   ]
 }
